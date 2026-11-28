@@ -29,6 +29,8 @@ Item {
 
     property bool debugMode: false
     property bool restoreTiles: true
+    // Layouts kept per virtual desktop (setting), or one per app that all desktops share.
+    property bool perDesktop: false
     property var excluded: Engine.parseList('')
     // Problems already logged once (see logOnce): { key: true }
     property var reported: ({})
@@ -138,6 +140,7 @@ Item {
     function loadConfig() {
         debugMode = KWin.readConfig('debug', false)
         restoreTiles = KWin.readConfig('restoreTiles', true)
+        perDesktop = KWin.readConfig('perDesktop', false)
         // The exclusion list's config key is still the one of earlier versions.
         excluded = Engine.parseList(KWin.readConfig('blacklist', defaultExcluded))
         dbg('excluded apps: ' + (excluded.exact.length + excluded.patterns.length))
@@ -156,6 +159,7 @@ Item {
             lastWritten = raw
         }
         store = result.state
+        if (!perDesktop) Engine.shareLatest(store, layoutKeyOf('*'))
         followSavedCloses()
         var removed = Engine.pruneExpired(store, Date.now())
         var count = 0
@@ -236,6 +240,17 @@ Item {
         return String(desktops[0].id)
     }
 
+    // Where a group's layout is kept: its desktop key, or, with desktops not remembered
+    // separately, the key all desktops share. Runtime groups stay per desktop either way, so a
+    // window on another desktop than the app's running windows is still a first window there.
+    /**
+     * @param {string} desktopKey
+     * @returns {string}
+     */
+    function layoutKeyOf(desktopKey) {
+        return perDesktop ? desktopKey : '*'
+    }
+
     // Puts a tracked window in the group of its app on its current desktop key.
     /**
      * @param {Entry} entry
@@ -249,7 +264,7 @@ Item {
         entry.label = entry.cls + (entry.desktopKey === '*' ? ' (all desktops)' : ' (desktop ' + w.desktops[0].x11DesktopNumber + ')')
         if (!live[entry.groupKey]) {
             live[entry.groupKey] = {
-                key: entry.groupKey, cls: entry.cls, desktopKey: entry.desktopKey, label: entry.label,
+                key: entry.groupKey, cls: entry.cls, desktopKey: entry.desktopKey, layoutKey: layoutKeyOf(entry.desktopKey), label: entry.label,
                 legacyCls: entry.resourceClass !== entry.cls ? entry.resourceClass : null,
                 open: [], buffer: [], session: null, settled: false
             }
@@ -284,7 +299,7 @@ Item {
             }
             if (running) continue
             handoffs.splice(i, 1)
-            if (!Engine.undoLayout(store, h.cls, h.desktopKey, h.recorded, h.before)) continue
+            if (!Engine.undoLayout(store, h.cls, h.layoutKey, h.recorded, h.before)) continue
             log(h.cls + ': "' + h.caption + '" handed over to a new window of the app, as a splash screen or ' +
                 'startup prompt does: its save undone')
             undone = true
@@ -389,8 +404,8 @@ Item {
      */
     function placeNewWindow(entry, group) {
         // Nothing saved that this window could be restored from: no need to read the rules.
-        if (!group.session && !Engine.layoutFor(store, group.cls, group.desktopKey) &&
-                !(group.legacyCls && Engine.layoutFor(store, group.legacyCls, group.desktopKey))) return
+        if (!group.session && !Engine.hasLayouts(store.apps[group.cls]) &&
+                !(group.legacyCls && Engine.layoutFor(store, group.legacyCls, group.layoutKey))) return
         var rule = geometryRuleOf(entry.w)
         if (group.session && group.session.monitor && !sameMonitor(group.session.monitor, monitorOf(entry))) {
             dbg(entry.label + ': a restore for another monitor is under way, leaving this window')
@@ -964,7 +979,7 @@ Item {
             if (from) replaced.push(from)
             last = closed[j].closeTime
         }
-        var layout = Engine.layoutFor(store, group.cls, group.desktopKey)
+        var layout = Engine.layoutFor(store, group.cls, group.layoutKey)
         var kept = []
         for (var k = 0; layout && k < layout.saves.length; k++) {
             var save = layout.saves[k]
@@ -980,13 +995,13 @@ Item {
         }
         // The app's only window here, which may hand over to the app's window (handOff).
         var handoff = closed.length === 1 ? closed[0].handoff : null
-        var before = handoff ? Engine.layoutBefore(store, group.cls, group.desktopKey) : null
-        var recorded = Engine.recordLayout(store, group.cls, group.desktopKey, kept.concat(saves), Date.now())
+        var before = handoff ? Engine.layoutBefore(store, group.cls, group.layoutKey) : null
+        var recorded = Engine.recordLayout(store, group.cls, group.layoutKey, kept.concat(saves), Date.now())
         log(group.label + ' closed' + (monitor ? ' on ' + monitor.name : '') + ', saved ' + saves.length + ' window(s)')
         if (handoff && before) {
             pruneHandoffs(Date.now())
             handoffs.push({
-                from: handoff, cls: group.cls, desktopKey: group.desktopKey, caption: saves[0].caption,
+                from: handoff, cls: group.cls, desktopKey: group.desktopKey, layoutKey: group.layoutKey, caption: saves[0].caption,
                 until: Date.now() + Engine.HANDOFF_MS, recorded: recorded, before: before
             })
         }
@@ -1132,8 +1147,10 @@ Item {
         return !hasWindowOn(group, monitor, entry.id) && startSession(group, monitor)
     }
 
-    // Only the layout saved on the group's own desktop is restored: desktops are independent.
-    // With `monitor`, only that monitor's part of it.
+    // Only the group's layout is restored (layoutKeyOf): its own desktop's when desktops are
+    // remembered separately, else the one all desktops share. A desktop the app never closed on
+    // borrows its latest layout, from any desktop, read only: its first close there gives the
+    // desktop its own. With `monitor`, only that monitor's part of it.
     // An app keyed by its desktop file name that has nothing saved under that key yet (saved by
     // a version that keyed by window class) restores once from its class's layout, read only.
     // A web app shared that layout with its browser: only windows whose caption matches take a
@@ -1144,9 +1161,11 @@ Item {
      * @returns {boolean}
      */
     function startSession(group, monitor) {
-        var saved = Engine.layoutFor(store, group.cls, group.desktopKey)
+        var saved = Engine.layoutFor(store, group.cls, group.layoutKey)
+        var borrowed = !saved && Engine.latestLayout(store, group.cls)
+        if (borrowed) saved = borrowed
         var legacy = !saved && !!group.legacyCls && !Engine.hasLayouts(store.apps[group.cls])
-        if (legacy && group.legacyCls) saved = Engine.layoutFor(store, group.legacyCls, group.desktopKey)
+        if (legacy && group.legacyCls) saved = Engine.layoutFor(store, group.legacyCls, group.layoutKey)
         if (!saved) return false
         var saves = saved.saves
         if (monitor) {
@@ -1163,7 +1182,8 @@ Item {
         }
         dbg(group.label + ': restore session started - ' + saves.length + ' saved window(s)' +
             (monitor ? ' for ' + monitor.name + ', where it has no window yet' : '') +
-            (legacy ? ' saved under ' + group.legacyCls + ' by an earlier version' : ''))
+            (legacy ? ' saved under ' + group.legacyCls + ' by an earlier version' : '') +
+            (borrowed ? ' from its latest layout (none saved here yet)' : ''))
         ensureTick()
         return true
     }

@@ -852,6 +852,38 @@ function undoLayout(state, cls, key, recorded, before) {
     return true
 }
 
+// Makes each app's latest layout, from any desktop (App.saves), its layout under `key`: the
+// one layout all desktops share when they aren't remembered separately (main.qml layoutKeyOf).
+// Every close keeps the latest layout, so a store saved per desktop is shared at once. Returns
+// the number of apps.
+/**
+ * @param {State} state
+ * @param {string} key
+ * @returns {number}
+ */
+function shareLatest(state, key) {
+    var shared = 0
+    for (var cls in state.apps) {
+        var app = state.apps[cls]
+        if (!isObject(app.desktops) || !app.saves.length) continue
+        app.desktops[key] = { lastAccess: app.lastAccess, saves: app.saves }
+        shared++
+    }
+    return shared
+}
+
+// An app's latest layout, from whichever desktop it last closed on (App.saves), or null: what a
+// desktop it never closed on restores (main.qml startSession). Read only, not a layout in the store.
+/**
+ * @param {State} state
+ * @param {string} cls
+ * @returns {Layout | null}
+ */
+function latestLayout(state, cls) {
+    var app = state.apps[cls]
+    return app && app.saves.length ? { lastAccess: app.lastAccess, saves: app.saves } : null
+}
+
 // The layout an app left on one desktop: { lastAccess, saves } or null.
 /**
  * @param {State} state

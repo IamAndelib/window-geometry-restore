@@ -185,7 +185,9 @@ interface HandoffSource { resourceClass: string; pid: number; fixedSize: boolean
 interface Handoff {
     from: HandoffSource
     cls: string
+    /** The desktop a window takes it over on, and where the layout is kept. */
     desktopKey: string
+    layoutKey: string
     caption: string
     until: number
     recorded: Layout
@@ -197,6 +199,8 @@ interface Group {
     key: string
     cls: string
     desktopKey: string
+    /** Where its layout is kept: desktopKey, or the key all desktops share (main.qml layoutKeyOf). */
+    layoutKey: string
     label: string
     /** The window class, when the app is keyed by another name (a desktop file name). */
     legacyCls: string | null

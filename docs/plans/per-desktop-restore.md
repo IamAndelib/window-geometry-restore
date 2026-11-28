@@ -73,3 +73,19 @@ app: { t, w: [latest layout, any desktop],          read by older versions, neve
 Built as designed. A test of moving a window away during a restore, while the session goes on
 for other windows, was added after a mutation check showed the single-window version could not
 catch a broken check.
+
+## Update (2026-11-29): a setting, shared by default, with a fallback
+Decided with the user after desktops 2 and 3 restored nothing for days: the windows an app left on
+desktop 1 never came back on a desktop it hadn't closed on yet.
+- **Setting** *Remember windows separately on each virtual desktop* (`perDesktop`), **off by
+  default**: one layout per app, kept under `*`, which every desktop restores. On, layouts are
+  kept per desktop as above.
+- **Runtime groups stay per desktop** in both modes: the original problem (a window on desktop 2
+  not restored because the app runs on desktop 1) stays fixed. Only where a layout is kept
+  changes (`layoutKey`).
+- **Fallback:** a key with no layout restores from the app's latest layout from any desktop
+  (`w`), read only; its first close gives the key its own. The "no fallback" decision above is
+  reversed.
+- **Switching to shared** makes each app's latest layout its shared one at load, so nothing
+  needs migrating; the per-desktop layouts stay in the data for switching back.
+- Monitors are parts of a layout, so they stay independent in both modes.

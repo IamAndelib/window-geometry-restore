@@ -60,6 +60,16 @@ def logged(lines, text):
     return any(text in line for line in lines)
 
 
+def drag_to(sb, title, x, y):
+    """Drag a window by its title bar to x, y, as the user would: a drag also cancels a restore
+    still settling, which a script move doesn't."""
+    sb.settle(0.5)
+    w = sb.window(title)
+    tx, ty = titlebar(w)
+    sb.drag((tx, ty), (tx + x - rect(w)[0], ty + y - rect(w)[1]))
+    sb.wait(lambda: rect(sb.window(title))[:2] == (x, y), 3, "the drag of %s to %s" % (title, (x, y)))
+
+
 def move_to(sb, title, x, y):
     """Move a window, keeping the size KWin gave it (apps reopen at their own last size)."""
     w = sb.window(title)
@@ -1209,10 +1219,56 @@ def s_many_windows_logout():
             check(rect(sb.window(title))[:2] == spot, "%s at %s, got %s" % (title, spot, rect(sb.window(title))))
 
 
+PER_DESKTOP = {"perDesktop": "true"}
+
+
+def s_shared_layout_across_desktops():
+    """Desktops not remembered separately (the default): a window placed on desktop 1 comes back
+    there on desktop 2, also while the app is still open on desktop 1; a close on desktop 2 is
+    then the layout desktop 1 restores."""
+    app, title = "org.example.notes", "Notes"
+    with sandbox(outputs=1, desktops=2) as sb:
+        a = sb.open_app(app, title, size=(800, 500))
+        move_to(sb, title, 300, 150)
+        a.close()
+        sb.probe("workspace.currentDesktop = workspace.desktops[1]; return 1")
+        sb.settle(0.5)
+        b = sb.open_app(app, title, size=(800, 500))
+        w = sb.window(title)
+        check(w["desktops"] == [2] and rect(w)[:2] == (300, 150), "restored on desktop 2: %s" % (w,))
+        move_to(sb, title, 600, 250)
+        b.close()
+        sb.probe("workspace.currentDesktop = workspace.desktops[0]; return 1")
+        sb.settle(0.5)
+        sb.open_app(app, title, size=(800, 500))
+        check(rect(sb.window(title))[:2] == (600, 250), "the latest place, on desktop 1: %s" % (rect(sb.window(title)),))
+
+
+def s_per_desktop_fallback():
+    """Desktops remembered separately: a desktop where the app never closed borrows its latest
+    layout; once closed there, the desktop keeps its own, and desktop 1 keeps its own."""
+    app, title = "org.example.notes", "Notes"
+    with sandbox(outputs=1, desktops=2, script_config=PER_DESKTOP) as sb:
+        a = sb.open_app(app, title, size=(800, 500))
+        move_to(sb, title, 300, 150)
+        a.close()
+        sb.probe("workspace.currentDesktop = workspace.desktops[1]; return 1")
+        sb.settle(0.5)
+        b = sb.open_app(app, title, size=(800, 500))
+        check(rect(sb.window(title))[:2] == (300, 150), "borrowed on desktop 2: %s" % (rect(sb.window(title)),))
+        move_to(sb, title, 600, 250)
+        b.close()
+        sb.probe("workspace.currentDesktop = workspace.desktops[0]; return 1")
+        sb.settle(0.5)
+        sb.open_app(app, title, size=(800, 500))
+        check(rect(sb.window(title))[:2] == (300, 150), "desktop 1 keeps its own: %s" % (rect(sb.window(title)),))
+
+
 def s_logout_two_monitors_two_desktops():
-    """Logout with an app open on both monitors of desktop 1 and on monitor 2 of desktop 2:
-    after login every window returns to its own desktop's layout and monitor."""
-    with sandbox(outputs=2, desktops=2) as sb:
+    """Desktops remembered separately: logout with an app open on both monitors of desktop 1 and
+    on monitor 2 of desktop 2: after login every window returns to its own desktop's layout and
+    monitor."""
+    with sandbox(outputs=2, desktops=2, script_config=PER_DESKTOP) as sb:
         sb.open_app("org.example.alpha", "Left", size=(700, 450))
         move_to(sb, "Left", 200, 150)
         sb.open_app("org.example.alpha", "Right", size=(900, 600))
@@ -1271,22 +1327,24 @@ def s_two_apps_interleaved():
 
 
 def s_desktops_times_monitors():
-    """One app with its own layout on each desktop and monitor: each combination comes back."""
-    with sandbox(outputs=2, desktops=2) as sb:
+    """Desktops remembered separately: one app with its own layout on each desktop and monitor;
+    each combination comes back."""
+    with sandbox(outputs=2, desktops=2, script_config=PER_DESKTOP) as sb:
         spots = {(0, 0): (200, 150), (0, 1): (2300, 250), (1, 0): (600, 350), (1, 1): (2700, 450)}
         # Titles that differ in more than digits, which matching ignores ("(3) Inbox"). With titles
         # alike, the windows here, reopened one at a time, would each go where an alike one was
         # closed last (#14): the scenario is about desktops and monitors, not about alike windows.
         name = lambda desk, mon: "Grid %s %s" % ("AB"[desk], "LR"[mon])
         # Both windows of a desktop are open at once: a window restored from one monitor's save
-        # and moved to the other would take that save along.
+        # and moved to the other would take that save along. Dragged: on desktop 2 they first
+        # borrow desktop 1's layout, whose restore a script move wouldn't stop.
         for desk in (0, 1):
             sb.probe("workspace.currentDesktop = workspace.desktops[%d]; return 1" % desk)
             apps = []
             for mon in (0, 1):
                 title = name(desk, mon)
                 apps.append(sb.open_app("org.example.grid", title))
-                move_to(sb, title, *spots[(desk, mon)])
+                drag_to(sb, title, *spots[(desk, mon)])
             for a in apps:
                 a.close()
         for (desk, mon), spot in spots.items():
@@ -1378,6 +1436,8 @@ SCENARIOS = [
     s_undock_two_of_three_monitors,
     s_many_windows_logout,
     s_logout_two_monitors_two_desktops,
+    s_shared_layout_across_desktops,
+    s_per_desktop_fallback,
     s_rapid_open_close,
     s_two_apps_interleaved,
     s_desktops_times_monitors,
