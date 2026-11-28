@@ -41,7 +41,7 @@ const extracted = extractFunctions(qml)
 const REQUIRED_FUNCTIONS = [
     'log', 'dbg', 'logOnce', 'removeFromArray', 'connectSignal', 'disconnectSignal',
     'loadConfig', 'loadPersisted', 'persist', 'followSavedCloses', 'nextCloseTime',
-    'isValidWindow', 'desktopKeyOf', 'joinGroup', 'handOff', 'pruneHandoffs', 'isAppOf', 'leaveGroup', 'trackWindow', 'placeNewWindow', 'geometryRuleOf', 'onDesktopsChanged',
+    'isValidWindow', 'desktopKeyOf', 'layoutKeyOf', 'joinGroup', 'handOff', 'pruneHandoffs', 'isAppOf', 'leaveGroup', 'trackWindow', 'placeNewWindow', 'geometryRuleOf', 'onDesktopsChanged',
     'onOutputChanged', 'untrack', 'onAppKeyChanged', 'isOwnTitle', 'undoRestore',
     'geometryOf', 'copyGeometry', 'describeTile', 'isAway', 'isMaximized', 'isMaximizedLike', 'noteTile', 'noteGeometry',
     'onCurrentMonitor', 'waitingQuickTile', 'snapshotWindow', 'releaseWindow', 'finalizeLeftMonitors', 'finalizeMonitor',
@@ -200,7 +200,9 @@ const fakeKWin = {
     config: {},
     readConfig: (key, fallback) => (key in fakeKWin.config ? fakeKWin.config[key]
         : key === 'blacklist' ? 'org.kde.spectacle\nsteam*'
-        : key === 'debug' ? true : fallback)
+        : key === 'debug' ? true
+        // Most tests were written for layouts per desktop; the default (shared) has its own below.
+        : key === 'perDesktop' ? true : fallback)
 }
 
 let windowCounter = 0
@@ -441,6 +443,7 @@ function buildRuntime(initialBlob = '{}', config = {}, rules = null) {
         var console = { warn: function (m) { logs.push(String(m)) } };
         var debugMode = true;
         var restoreTiles = true;
+        var perDesktop = false;
         var storeKey = 'windowgeometryrestore_windows';
         var defaultExcluded = '';
         var excluded = Engine.parseList('');
@@ -1598,9 +1601,15 @@ test('saves from before quick tile sizes were recorded still restore into the ti
 })
 
 // Saves one window of `cls` closed on `desktop` at the given geometry.
+// The user leaves a window of `cls` at `geometry` on `desktop` and closes it (a desktop without a
+// save of its own first restores the app's latest layout: the user moves it).
 function saveOn(rt, cls, desktop, geometry) {
     const w = makeWindow({ cls, caption: 'Doc', desktop, ...geometry })
     rt.trackWindow(w)
+    if (w.x !== geometry.x || w.y !== geometry.y) {
+        w.emitMoveResizeStarted()
+        w._setFrame({ x: geometry.x, y: geometry.y, width: geometry.width, height: geometry.height })
+    }
     w.emitClosed()
 }
 
@@ -1629,20 +1638,41 @@ test('each desktop restores its own layout', () => {
     assert.deepEqual([two.x, two.width], [900, 700])
 })
 
-test('a desktop without a save of its own restores nothing', () => {
+test('a desktop without a save of its own borrows the app\'s latest layout, until its first close there', () => {
     const rt = buildRuntime()
     saveOn(rt, 'konsole', 1, { x: 10, y: 10, width: 800, height: 600 })
     const w = makeWindow({ cls: 'konsole', caption: 'Doc', desktop: 3, x: 0, y: 0, width: 640, height: 480 })
     rt.trackWindow(w)
-    assert.equal(w._geometryWrites, 0)
+    assert.deepEqual(frameOf(w), [10, 10, 800, 600], 'the latest layout, from desktop 1')
+    advanceClock(rt, 60000)
+    w.emitMoveResizeStarted()
+    w._setFrame({ x: 500, y: 300, width: 700, height: 500 })
+    w.emitClosed()
+    const d = savedApp(rt, 'konsole').d
+    assert.equal(d['desk-uuid-3'].w[0].x, 500, 'desktop 3 has its own layout now')
+    assert.equal(d['desk-uuid-1'].w[0].x, 10, 'desktop 1 keeps its own')
+    const again = makeWindow({ cls: 'konsole', caption: 'Doc', desktop: 1, x: 0, y: 0, width: 640, height: 480 })
+    rt.trackWindow(again)
+    assert.deepEqual([again.x, again.y], [10, 10], 'desktop 1 restores its own, not the latest')
 })
 
-test('data from before per-desktop layouts restores nothing, and is kept for older versions', () => {
+test('a desktop without a save borrows even while the app runs on another desktop', () => {
+    const rt = buildRuntime()
+    saveOn(rt, 'konsole', 1, { x: 10, y: 10, width: 800, height: 600 })
+    makeWindow({ cls: 'konsole', caption: 'Doc', desktop: 1 })
+    const running = makeWindow({ cls: 'konsole', caption: 'Doc', desktop: 1, x: 0, y: 0, width: 800, height: 600 })
+    rt.trackWindow(running)
+    const w = makeWindow({ cls: 'konsole', caption: 'Doc', desktop: 2, x: 0, y: 0, width: 640, height: 480 })
+    rt.trackWindow(w)
+    assert.deepEqual(frameOf(w), [10, 10, 800, 600])
+})
+
+test('data from before per-desktop layouts restores as the latest layout, and is kept for older versions', () => {
     const blob = JSON.stringify({ version: 2, apps: { konsole: { t: 1000000000, w: [{ c: 'Doc', x: 10, y: 10, w: 800, h: 600, o: null }] } } })
     const rt = buildRuntime(blob)
     const w = makeWindow({ cls: 'konsole', caption: 'Doc', x: 0, y: 0, width: 640, height: 480 })
     rt.trackWindow(w)
-    assert.equal(w._geometryWrites, 0)
+    assert.deepEqual([w.x, w.y], [10, 10])
     rt.persist()
     assert.equal(JSON.parse(rt.blobRef()).apps.konsole.w[0].x, 10)
 })
@@ -1652,8 +1682,10 @@ test('closing an app on one desktop saves that desktop only, while it stays open
     saveOn(rt, 'konsole', 1, { x: 10, y: 10, width: 800, height: 600 })
     const stays = makeWindow({ cls: 'konsole', caption: 'Doc', desktop: 1, x: 10, y: 10, width: 800, height: 600 })
     rt.trackWindow(stays)
-    const closes = makeWindow({ cls: 'konsole', caption: 'Doc', desktop: 2, x: 700, y: 50, width: 900, height: 500 })
+    const closes = makeWindow({ cls: 'konsole', caption: 'Doc', desktop: 2, x: 0, y: 0, width: 640, height: 480 })
     rt.trackWindow(closes)
+    closes.emitMoveResizeStarted()
+    closes._setFrame({ x: 700, y: 50, width: 900, height: 500 })
 
     closes.emitClosed()
     const app = savedApp(rt, 'konsole')
@@ -1669,8 +1701,11 @@ test('windows on all desktops share one layout of their own', () => {
 
     const onOne = makeWindow({ cls: 'player', caption: 'Doc', desktop: 1, x: 0, y: 0, width: 640, height: 480 })
     rt.trackWindow(onOne)
-    assert.equal(onOne._geometryWrites, 0, 'not the layout of desktop 1')
+    assert.deepEqual([onOne.x, onOne.width], [1500, 400], 'desktop 1 has none: it borrows the latest')
+    onOne.emitMoveResizeStarted()
+    onOne._setFrame({ x: 20, y: 20, width: 640, height: 480 })
     onOne.emitClosed()
+    assert.deepEqual(Object.keys(savedApp(rt, 'player').d).sort(), ['*', 'desk-uuid-1'], 'its own layout now')
     const everywhere = makeWindow({ cls: 'player', caption: 'Doc', desktop: 'all', x: 0, y: 0, width: 640, height: 480 })
     rt.trackWindow(everywhere)
     assert.deepEqual([everywhere.x, everywhere.width], [1500, 400])
@@ -4485,4 +4520,95 @@ test('an app given a "no titlebar" rule keeps where the user put its window', ()
     w2.noBorder = true
     rt2.trackWindow(w2)
     assert.deepEqual(frameOf(w2), [2100, 200, 900, 600])
+})
+
+// --- Desktops not remembered separately (the default): one layout per app, shared ---
+
+const shared = (blob = '{}') => buildRuntime(blob, { perDesktop: false })
+const onDesktop = (rt, desktop, geometry, caption = 'Notes', outputIndex = 0) => {
+    const w = makeWindow({ cls: 'notes', caption, desktop, outputIndex, ...geometry })
+    rt.trackWindow(w)
+    return w
+}
+
+test('shared layouts: a window placed on one desktop comes back on another', () => {
+    const rt = shared()
+    onDesktop(rt, 1, { x: 100, y: 100, width: 900, height: 600 }).emitClosed()
+    const w = onDesktop(rt, 2, { x: 400, y: 300, width: 700, height: 500 })
+    assert.deepEqual(frameOf(w), [100, 100, 900, 600])
+    assert.deepEqual(Object.keys(savedApp(rt, 'notes').d), ['*'], 'one layout, shared')
+})
+
+test('shared layouts: a window opening on another desktop while the app runs on the first is restored', () => {
+    const rt = shared()
+    onDesktop(rt, 1, { x: 100, y: 100, width: 900, height: 600 }).emitClosed()
+    onDesktop(rt, 1, { x: 0, y: 0, width: 900, height: 600 }) // running on desktop 1
+    const w = onDesktop(rt, 2, { x: 400, y: 300, width: 900, height: 600 })
+    assert.deepEqual(frameOf(w), [100, 100, 900, 600])
+})
+
+test('shared layouts: a close on any desktop is the layout every desktop restores', () => {
+    const rt = shared()
+    onDesktop(rt, 1, { x: 100, y: 100, width: 900, height: 600 }).emitClosed()
+    const w = onDesktop(rt, 2, { x: 0, y: 0, width: 900, height: 600 })
+    advanceClock(rt, 60000)
+    w.emitMoveResizeStarted()
+    w._setFrame({ x: 600, y: 200, width: 800, height: 500 })
+    w.emitClosed()
+    assert.deepEqual(frameOf(onDesktop(rt, 1, { x: 0, y: 0, width: 900, height: 600 })), [600, 200, 800, 500])
+})
+
+test('shared layouts: data saved per desktop restores at once from the latest layout', () => {
+    const blob = JSON.stringify({ version: 2, apps: { notes: { t: 1000000000,
+        w: [{ c: 'Notes', x: 321, y: 123, w: 900, h: 600, o: null }],
+        d: { 'desk-uuid-1': { t: 999000000, w: [{ c: 'Notes', x: 10, y: 10, w: 500, h: 400, o: null }] },
+             'desk-uuid-2': { t: 1000000000, w: [{ c: 'Notes', x: 321, y: 123, w: 900, h: 600, o: null }] } } } } })
+    const rt = shared(blob)
+    assert.deepEqual(frameOf(onDesktop(rt, 3, { x: 0, y: 0, width: 700, height: 500 })), [321, 123, 900, 600], 'the latest, from any desktop')
+    const rt2 = shared(blob)
+    assert.deepEqual(frameOf(onDesktop(rt2, 1, { x: 0, y: 0, width: 700, height: 500 })), [321, 123, 900, 600], 'not desktop 1\'s own, older layout')
+})
+
+test('shared layouts: the first close after switching keeps the other monitor\'s part of the latest layout', () => {
+    const out = (n, x) => ({ x, y: 100, s: n === 'DP-1' ? 'SER-1' : 'SER-2', n })
+    const blob = JSON.stringify({ version: 2, apps: { notes: { t: 1000000000,
+        w: [{ c: 'Left', x: 100, y: 100, w: 800, h: 600, o: out('DP-1', 100) }, { c: 'Right', x: 2100, y: 100, w: 800, h: 600, o: out('HDMI-A-1', 180) }],
+        d: { 'desk-uuid-2': { t: 1000000000, w: [{ c: 'Left', x: 100, y: 100, w: 800, h: 600, o: out('DP-1', 100) }, { c: 'Right', x: 2100, y: 100, w: 800, h: 600, o: out('HDMI-A-1', 180) }] } } } } })
+    const rt = shared(blob)
+    const w = onDesktop(rt, 1, { x: 0, y: 0, width: 800, height: 600 }, 'Left', 0)
+    advanceClock(rt, 60000)
+    w.emitClosed()
+    const saves = savedApp(rt, 'notes').d['*'].w.map((s) => s.c).sort()
+    assert.deepEqual(saves, ['Left', 'Right'], 'the other monitor\'s window is still saved')
+})
+
+test('shared layouts: monitors stay independent, whichever desktop closes', () => {
+    const rt = shared()
+    const left = onDesktop(rt, 1, { x: 100, y: 100, width: 800, height: 600 }, 'Left', 0)
+    const right = onDesktop(rt, 1, { x: 2100, y: 150, width: 900, height: 600 }, 'Right', 1)
+    left.emitClosed()
+    right.emitClosed()
+    // On desktop 2, only the left monitor's window is opened and moved, then closed.
+    const w = onDesktop(rt, 2, { x: 0, y: 0, width: 800, height: 600 }, 'Left', 0)
+    advanceClock(rt, 60000)
+    w.emitMoveResizeStarted()
+    w._setFrame({ x: 300, y: 200, width: 800, height: 600 })
+    w.emitClosed()
+    const saves = savedApp(rt, 'notes').d['*'].w.map((s) => [s.c, s.o.n, s.x]).sort()
+    assert.deepEqual(saves, [['Left', 'DP-1', 300], ['Right', 'HDMI-A-1', 2100]], 'the other monitor keeps its part')
+})
+
+test('shared layouts: a splash handing over is undone in the shared layout', () => {
+    const rt = shared()
+    const splash = makeWindow({ cls: LO, caption: 'LibreOffice 26.8', x: 638, y: 422, width: 644, height: 235, desktop: 2 })
+    splash.resizeable = false
+    splash.pid = 1
+    rt.trackWindow(splash)
+    advanceClock(rt, 120)
+    splash.emitClosed()
+    advanceClock(rt, 700)
+    const main = makeWindow({ cls: LO, caption: 'Untitled 1 — LibreOffice Writer', x: 298, y: 165, width: 1324, height: 750, desktop: 2 })
+    main.pid = 2
+    rt.trackWindow(main)
+    assert.equal(savedApp(rt, LO), undefined)
 })

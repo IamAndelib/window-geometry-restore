@@ -779,3 +779,15 @@ test('undoLayout puts back what recordLayout replaced, unless the layout changed
     assert.equal(state.apps.app.saves[0].caption, 'Other desktop')
     assert.equal(state.apps.app.lastAccess, 11)
 })
+
+test('shareLatest: every app\'s latest layout becomes its layout under the shared key', () => {
+    const state = engine.newState()
+    engine.recordLayout(state, 'a', 'desk-1', [save({ caption: 'One' })], 5)
+    engine.recordLayout(state, 'a', 'desk-2', [save({ caption: 'Two' })], 6)
+    engine.recordLayout(state, 'b', '*', [save({ caption: 'Old shared' })], 1)
+    engine.recordLayout(state, 'b', 'desk-1', [save({ caption: 'Newer' })], 7)
+    assert.equal(engine.shareLatest(state, '*'), 2)
+    assert.equal(engine.layoutFor(state, 'a', '*').saves[0].caption, 'Two', 'the latest close')
+    assert.equal(engine.layoutFor(state, 'b', '*').saves[0].caption, 'Newer', 'replaces an older shared layout')
+    assert.equal(engine.layoutFor(state, 'a', '*').lastAccess, 6)
+})

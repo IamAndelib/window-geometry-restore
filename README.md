@@ -8,7 +8,7 @@
 ![License](https://img.shields.io/github/license/IamAndelib/window-geometry-restore)
 ![KDE Plasma](https://img.shields.io/badge/Plasma-6.4%2B-1d99f3)
 
-A KWin script for KDE Plasma 6 on Wayland. It remembers how you left your application windows (position, size, screen and tile) on each virtual desktop and monitor, and puts them back when the app reopens. Built for apps that don't remember their own geometry, like Chrome web apps (WhatsApp Web) and Electron apps. It works with KWin, not against it: window rules, tiling, maximizing and monitor changes stay KWin's.
+A KWin script for KDE Plasma 6 on Wayland. It remembers how you left your application windows (position, size, screen and tile) on each monitor, and on each virtual desktop if you like, and puts them back when the app reopens. Built for apps that don't remember their own geometry, like Chrome web apps (WhatsApp Web) and Electron apps. It works with KWin, not against it: window rules, tiling, maximizing and monitor changes stay KWin's.
 
 <p align="center">
   <a href="https://ko-fi.com/iamandelib"><img src="https://storage.ko-fi.com/cdn/kofi2.png?v=6" alt="Buy Me a Coffee at ko-fi.com" height="40"></a>
@@ -34,11 +34,11 @@ When upgrading, log out and back in afterwards — KWin keeps running the old ve
 
 ## How it works
 
-- **What gets remembered.** When an app's last window on a monitor closes, the windows that closed together there are remembered. That happens per virtual desktop and per monitor, while the app may stay open elsewhere. Windows still open when you log out, shut down or reload the script are remembered too.
+- **What gets remembered.** When an app's last window on a monitor closes, the windows that closed together there are remembered. That happens per monitor (and per virtual desktop, if you turn that on), while the app may stay open elsewhere. Windows still open when you log out, shut down or reload the script are remembered too.
 - **What comes back:**
   - **When the app starts again,** every window goes back to its own monitor, on the desktop it opens on.
   - **While the app is running,** a new window it opens on a monitor where it has no window yet gets that monitor's layout and stays there. A window opened next to one already open is left where KWin put it.
-  - **Each desktop is independent.** Konsole closed on desktop 2 comes back the way you left it on desktop 2, whether or not Konsole is open on desktop 1. An app opening on a desktop where you never closed it opens where it opens. Windows set to show on all desktops share one layout of their own.
+  - **Virtual desktops.** By default an app comes back as you last left it, whichever desktop you closed it on and whichever it opens on, also while it is open on another desktop. With *Remember windows separately on each virtual desktop* on, each desktop keeps its own layout: Konsole closed on desktop 2 comes back the way you left it on desktop 2. A desktop where you never closed the app borrows its latest layout, until you close it there. Either way, monitors stay independent.
 - **Which app a window belongs to.** Windows are told apart by their desktop file name, or by their window class when that names the same app. So a browser's web apps (a WhatsApp or Calendar web app) are apps of their own, as in the taskbar: each keeps its own layout and is restored while the browser is open. A Flatpak browser's web apps only get their own desktop file name from a KWin rule (*Desktop file name*, Force) or the web app's `StartupWMClass`, as Web App Hub sets up. A rule that matches the web app by its title works too. The browser shows the window under a placeholder title first and the rule names it a moment later; the script learns which placeholder each web app opens with, so from the second launch on the web app opens straight at its place, like any app.
 - **Matching.** Windows are matched to their remembered slots by caption and size. A clear match applies at once; otherwise the window gets one within a few seconds. If you move a window yourself first, your placement wins.
 - **Splash screens and startup prompts.** On Wayland, KWin can't tell a splash screen (LibreOffice's) or a prompt shown before the app's window (a profile chooser) from the app's window. Such a window doesn't become the app's layout: if the app's window opens within 3 seconds of it closing, its save is undone, provided it was the app's only window, you didn't move, resize, maximize or tile it, and it came from the same process as the app's window or couldn't be resized, as splash screens can't. A window that can't be resized is restored only from a save that matches its title or size, or one of about its size, so a splash screen stays where it opens. Splash and welcome screens without a title bar (QGIS's, Kdenlive's) are never given the layout of the app's windows that have one: they stay as they open, aren't saved, and the main window opening beside them is restored. Saves made by earlier versions don't record title bars; against those, a smaller window without a title bar that has nothing else in common with the save isn't given it either.
@@ -71,12 +71,13 @@ Layouts are now kept per virtual desktop. Layouts saved by 1.3 had no desktop, s
 
 ## Configuration
 
-Three settings (⚙ next to the script in KWin Scripts):
+Four settings (⚙ next to the script in KWin Scripts):
 
 | Setting | Default | Purpose |
 |---|---|---|
 | Excluded applications | a short safe list | Apps to never remember, by window class or desktop file name; one per line, `*` acts as a wildcard |
 | Restore tiled windows into their tile | on | Off: tiled windows reopen floating at the tile's position and size |
+| Remember windows separately on each virtual desktop | off | On: each desktop keeps its own layout of an app's windows (a desktop without one borrows the latest). Takes effect after logging out and back in |
 | Verbose debug logging | off | Per-window detail for troubleshooting |
 
 ## Troubleshooting
