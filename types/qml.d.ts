@@ -5,6 +5,7 @@ declare var storeKey: string
 declare var defaultExcluded: string
 declare var debugMode: boolean
 declare var restoreTiles: boolean
+declare var perDesktop: boolean
 declare var excluded: ExclusionList
 declare var reported: Record<string, boolean>
 declare var lastWritten: string

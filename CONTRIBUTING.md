@@ -38,7 +38,18 @@ on, and how to test a change before it reaches anyone's desktop.
 
 ## How the runtime works
 - **Groups.** Windows are tracked per *group*: an app on one virtual desktop key (the desktop's
-  UUID, or `*` for windows on all or several desktops).
+  UUID, or `*` for windows on all or several desktops). Groups are per desktop at runtime either
+  way, so a window on another desktop than the app's open windows starts a group of its own.
+  - Where a group's layout is kept is its `layoutKey` (`layoutKeyOf`): its desktop key with
+    *Remember windows separately on each virtual desktop* on, else `Engine.SHARED_KEY`, one layout
+    per app that every desktop shares (not `*`, which stays the all-desktops windows' own layout
+    for switching back). Switched to shared, each app's latest layout (`App.saves`) becomes its
+    shared one at load (`Engine.shareLatest`).
+  - Groups sharing a layout close one after another at a logout: `finalizeMonitor` keeps, with a
+    monitor's new part, the saves other desktops closed there in the same burst (`burstBefore`,
+    `Save.closedOn`).
+  - A group with no layout under its key restores from the app's latest layout, read only
+    (`Engine.latestLayout`, `startSession`); its first close gives the key its own.
   - The app is its *app key* (`Engine.appKeyFor`): the window's desktop file name, or its
     class when the two differ only in case. It is read when the window is tracked and again
     whenever KWin changes its desktop file name: a fresh window is then restored as the new app,
@@ -53,15 +64,14 @@ on, and how to test a change before it reaches anyone's desktop.
 - **Closing.**
   - A closing window is snapshotted into its group's buffer.
   - When the app has no window left on that monitor, the closes there that came together
-    (each within 1.5 s of the next) become that monitor's part of the app's layout on that
-    desktop.
+    (each within 1.5 s of the next) become that monitor's part of the group's layout.
   - The saves those windows were placed from are dropped, on any monitor: a window moved
     to another monitor leaves no save behind where it was. Not a save the window was only
     matched to, or placed near while its monitor was missing, and not on a monitor the app
     still has windows on.
   - The layout is written to disk at once.
 - **Opening.**
-  - A window that starts a group (a fresh start) begins a restore session with the desktop's
+  - A window that starts a group (a fresh start) begins a restore session with the group's
     whole layout. In a running app, a window on a monitor the app has no window on gets that
     monitor's part only.
   - A window that opens the way a renamed one did (same app, same title at open: a web app
