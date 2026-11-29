@@ -31,10 +31,11 @@ needs on top.
   --source kwin` there), not from memory. Record new facts in CONTRIBUTING.md.
 
 ## State model (main.qml)
-- `store`: persisted layouts per app and desktop (`d`), plus the latest one (`w`) for older
-  versions. Each monitor's part of a desktop's layout is replaced by the app's next close on
-  that monitor. A closing window also drops the save it was placed from (`placedFrom`), on any
-  monitor the app has no window on.
+- `store`: persisted layouts per app in `d`, keyed by desktop, or by `Engine.SHARED_KEY` when
+  desktops share one (the default setting), plus the latest one (`w`), which older versions read
+  and a key without a layout restores from. Each monitor's part of a layout is replaced by the
+  app's next close on that monitor. A closing window also drops the save it was placed from
+  (`placedFrom`), on any monitor the app has no window on.
 - `live`: runtime groups (an app on one desktop key) with `open`, `buffer`, `session` and
   `settled`.
 - `tracked`: runtime entries per window id, with `home`, `tile`, `free` and `pendingTile`.
