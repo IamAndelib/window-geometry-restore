@@ -67,7 +67,7 @@ Apps whose desktop file name differs from their window class (a browser's web ap
 
 ### Upgrading from 1.3
 
-Layouts are now kept per virtual desktop. Layouts saved by 1.3 had no desktop, so each app restores on a desktop once you've closed it there with 1.4. The old data stays in place, so going back to 1.3 keeps working.
+Layouts saved by 1.3 had no desktop: each app restores from them on every desktop, as its latest layout, until it closes there. The old data stays in place, so going back to 1.3 keeps working.
 
 ## Configuration
 
@@ -77,7 +77,7 @@ Four settings (⚙ next to the script in KWin Scripts):
 |---|---|---|
 | Excluded applications | a short safe list | Apps to never remember, by window class or desktop file name; one per line, `*` acts as a wildcard |
 | Restore tiled windows into their tile | on | Off: tiled windows reopen floating at the tile's position and size |
-| Remember windows separately on each virtual desktop | off | On: each desktop keeps its own layout of an app's windows (a desktop without one borrows the latest). Takes effect after logging out and back in |
+| Remember windows separately on each virtual desktop | off | On: each desktop keeps its own layout of an app's windows (a desktop without one borrows the latest) |
 | Verbose debug logging | off | Per-window detail for troubleshooting |
 
 ## Troubleshooting

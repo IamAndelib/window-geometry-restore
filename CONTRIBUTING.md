@@ -41,9 +41,13 @@ on, and how to test a change before it reaches anyone's desktop.
   UUID, or `*` for windows on all or several desktops). Groups are per desktop at runtime either
   way, so a window on another desktop than the app's open windows starts a group of its own.
   - Where a group's layout is kept is its `layoutKey` (`layoutKeyOf`): its desktop key with
-    *Remember windows separately on each virtual desktop* on, else `*`, one layout per app that
-    every desktop shares. Switched to shared, each app's latest layout (`App.saves`) becomes its
+    *Remember windows separately on each virtual desktop* on, else `Engine.SHARED_KEY`, one layout
+    per app that every desktop shares (not `*`, which stays the all-desktops windows' own layout
+    for switching back). Switched to shared, each app's latest layout (`App.saves`) becomes its
     shared one at load (`Engine.shareLatest`).
+  - Groups sharing a layout close one after another at a logout: `finalizeMonitor` keeps, with a
+    monitor's new part, the saves other desktops closed there in the same burst (`burstBefore`,
+    `Save.closedOn`).
   - A group with no layout under its key restores from the app's latest layout, read only
     (`Engine.latestLayout`, `startSession`); its first close gives the key its own.
   - The app is its *app key* (`Engine.appKeyFor`): the window's desktop file name, or its

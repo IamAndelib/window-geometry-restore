@@ -34,10 +34,13 @@ interface Save extends Geometry {
     /** Whether KWin drew a title bar on it, seen while not maximized; null if unknown (older
      *  versions, or never seen unmaximized). */
     framed: boolean | null
+    /** The desktop key it closed on (main.qml desktopKeyOf), while the script runs; '' for saves
+     *  read from disk. Not saved. */
+    closedOn: string
 }
 
 /** What Engine.makeSave is built from. */
-type SaveFields = Geometry & { caption?: string; tile?: TileRef | null; free?: Geometry | null; maximized?: number; closedAt?: number; framed?: boolean | null }
+type SaveFields = Geometry & { caption?: string; tile?: TileRef | null; free?: Geometry | null; maximized?: number; closedAt?: number; framed?: boolean | null; closedOn?: string }
 
 /** An app's windows on one desktop. `saves` are in close order, the save closed last at the end:
  *  finalizeMonitor appends the closing monitor's part after the others' (kept in their order).
@@ -55,7 +58,8 @@ interface App {
     lastAccess: number
     /** The latest layout from any desktop, for versions without desktops. */
     saves: Save[]
-    /** By desktop id, or '*' for windows on all or several desktops. Without a prototype. */
+    /** By desktop id, '*' for windows on all or several desktops, or Engine.SHARED_KEY for the
+     *  layout all desktops share. Without a prototype. */
     desktops: Record<string, Layout>
     opens?: Opening[]
 }
@@ -185,8 +189,9 @@ interface HandoffSource { resourceClass: string; pid: number; fixedSize: boolean
 interface Handoff {
     from: HandoffSource
     cls: string
-    /** The desktop a window takes it over on, and where the layout is kept. */
+    /** The desktop a window takes it over on. */
     desktopKey: string
+    /** Where the layout is kept (Group.layoutKey). */
     layoutKey: string
     caption: string
     until: number
@@ -199,8 +204,10 @@ interface Group {
     key: string
     cls: string
     desktopKey: string
-    /** Where its layout is kept: desktopKey, or the key all desktops share (main.qml layoutKeyOf). */
+    /** Where its layout is kept: desktopKey, or Engine.SHARED_KEY (main.qml layoutKeyOf). */
     layoutKey: string
+    /** The app's latest layout, when it restored from that, having none under layoutKey. */
+    borrowed: Layout | null
     label: string
     /** The window class, when the app is keyed by another name (a desktop file name). */
     legacyCls: string | null
