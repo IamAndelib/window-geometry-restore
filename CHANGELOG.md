@@ -8,6 +8,7 @@ Notable changes to Window Geometry Restore. Each release's GitHub notes are publ
 - **Windows come back as you last left them on every virtual desktop.** Layouts were kept per desktop, with nothing on a desktop where you had never closed the app, so an app you had placed on desktop 1 opened in the middle of desktop 2. Now each app has one layout that every desktop shares, by default; it starts from your latest layout of each app, so nothing needs redoing.
 - **New setting: Remember windows separately on each virtual desktop** (off by default). On, each desktop keeps its own layout as before, and a desktop where you never closed the app now borrows its latest layout instead of restoring nothing, until you close it there.
 - Monitors stay independent either way, and a window opening on another desktop while the app runs on the first is still restored.
+- The settings' tooltips wrap instead of running across the screen, and a shorter description keeps the settings button visible in the KWin Scripts list.
 
 **Under the hood**
 - Groups stay per desktop at runtime; only where their layout is kept changes (`layoutKey`). New real-KWin scenarios: a layout shared across desktops, the per-desktop fallback. Unit tests run per desktop and shared.

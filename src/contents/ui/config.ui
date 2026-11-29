@@ -41,7 +41,7 @@ Everything works out of the box. The only thing you may ever need to change is t
       <string>Restore tiled windows into their tile</string>
      </property>
      <property name="toolTip">
-      <string>A window that was tiled when it closed reopens in the same tile, and dragging it out gives back the size it had before tiling. When off, it reopens floating at the tile's position and size.</string>
+      <string>&lt;p&gt;A window that was tiled when it closed reopens in the same tile, and dragging it out gives back the size it had before tiling.&lt;/p&gt;&lt;p&gt;When off, it reopens floating at the tile's position and size.&lt;/p&gt;</string>
      </property>
     </widget>
    </item>
@@ -51,7 +51,7 @@ Everything works out of the box. The only thing you may ever need to change is t
       <string>Remember windows separately on each virtual desktop</string>
      </property>
      <property name="toolTip">
-      <string>When on, each virtual desktop keeps its own layout of an app's windows, and an app opening on a desktop where you never closed it opens where KWin puts it. When off, an app's windows come back as you last left them, whichever desktop that was. Takes effect after logging out and back in.</string>
+      <string>&lt;p&gt;When on, each virtual desktop keeps its own layout of an app's windows. On a desktop where you haven't closed the app yet, it opens as you last left it anywhere.&lt;/p&gt;&lt;p&gt;When off, an app's windows come back as you last left them, whichever desktop that was.&lt;/p&gt;&lt;p&gt;Takes effect after logging out and back in.&lt;/p&gt;</string>
      </property>
     </widget>
    </item>
