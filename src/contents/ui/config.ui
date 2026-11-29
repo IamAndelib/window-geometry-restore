@@ -51,7 +51,7 @@ Everything works out of the box. The only thing you may ever need to change is t
       <string>Remember windows separately on each virtual desktop</string>
      </property>
      <property name="toolTip">
-      <string>&lt;p&gt;When on, each virtual desktop keeps its own layout of an app's windows. On a desktop where you haven't closed the app yet, it opens as you last left it anywhere.&lt;/p&gt;&lt;p&gt;When off, an app's windows come back as you last left them, whichever desktop that was.&lt;/p&gt;&lt;p&gt;Takes effect after logging out and back in.&lt;/p&gt;</string>
+      <string>&lt;p&gt;When on, each virtual desktop keeps its own layout of an app's windows. On a desktop where you haven't closed the app yet, it opens as you last left it anywhere.&lt;/p&gt;&lt;p&gt;When off, an app's windows come back as you last left them, whichever desktop that was.&lt;/p&gt;&lt;p&gt;Takes effect when the script is reloaded or after logging out and back in.&lt;/p&gt;</string>
      </property>
     </widget>
    </item>

@@ -1292,6 +1292,34 @@ def s_logout_two_monitors_two_desktops():
         check(rect(t)[:2] == (2600, 500) and t["desktops"] == [2], "Two: %s" % t)
 
 
+def s_logout_shared_desktops():
+    """Desktops sharing a layout (the default): logout with an app open on both monitors of
+    desktop 1 and on monitor 2 of desktop 2. The desktops' groups close one after another into
+    one layout: all three windows are kept, and each comes back to its own place."""
+    with sandbox(outputs=2, desktops=2) as sb:
+        sb.open_app("org.example.alpha", "Left", size=(700, 450))
+        move_to(sb, "Left", 200, 150)
+        sb.open_app("org.example.alpha", "Right", size=(900, 600))
+        move_to(sb, "Right", 2400, 300)
+        sb.probe("workspace.currentDesktop = workspace.desktops[1]; return 1")
+        sb.open_app("org.example.alpha", "Two", size=(800, 500))
+        move_to(sb, "Two", 2600, 500)
+        sb.restart_kwin()
+        d = sb.saved()["apps"]["org.example.alpha"]["d"]
+        check(sorted(d) == ["shared"] and sorted(s["c"] for s in d["shared"]["w"]) == ["Left", "Right", "Two"], "one layout, every window: %s" % d)
+        sb.probe("workspace.currentDesktop = workspace.desktops[0]; return 1")
+        sb.pointer.move(400, 400)
+        sb.open_app("org.example.alpha", "Left", size=(700, 450))
+        sb.open_app("org.example.alpha", "Right", size=(900, 600))
+        l, r = sb.window("Left"), sb.window("Right")
+        check(rect(l)[:2] == (200, 150) and l["output"] == "Virtual-0", "Left: %s" % l)
+        check(rect(r)[:2] == (2400, 300) and r["output"] == "Virtual-1", "Right: %s" % r)
+        sb.probe("workspace.currentDesktop = workspace.desktops[1]; return 1")
+        sb.open_app("org.example.alpha", "Two", size=(800, 500))
+        t = sb.window("Two")
+        check(rect(t)[:2] == (2600, 500) and t["desktops"] == [2], "Two: %s" % t)
+
+
 def s_rapid_open_close():
     """Twenty quick open/move/close cycles: the last place wins, nothing breaks. The user drags
     the window: a script write right after the restore would be undone by the restore's own
@@ -1436,6 +1464,7 @@ SCENARIOS = [
     s_undock_two_of_three_monitors,
     s_many_windows_logout,
     s_logout_two_monitors_two_desktops,
+    s_logout_shared_desktops,
     s_shared_layout_across_desktops,
     s_per_desktop_fallback,
     s_rapid_open_close,

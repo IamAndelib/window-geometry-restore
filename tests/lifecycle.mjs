@@ -44,7 +44,7 @@ const REQUIRED_FUNCTIONS = [
     'isValidWindow', 'desktopKeyOf', 'layoutKeyOf', 'joinGroup', 'handOff', 'pruneHandoffs', 'isAppOf', 'leaveGroup', 'trackWindow', 'placeNewWindow', 'geometryRuleOf', 'onDesktopsChanged',
     'onOutputChanged', 'untrack', 'onAppKeyChanged', 'isOwnTitle', 'undoRestore',
     'geometryOf', 'copyGeometry', 'describeTile', 'isAway', 'isMaximized', 'isMaximizedLike', 'noteTile', 'noteGeometry',
-    'onCurrentMonitor', 'waitingQuickTile', 'snapshotWindow', 'releaseWindow', 'finalizeLeftMonitors', 'finalizeMonitor',
+    'onCurrentMonitor', 'waitingQuickTile', 'snapshotWindow', 'releaseWindow', 'finalizeLeftMonitors', 'finalizeMonitor', 'burstBefore',
     'resolveOutput', 'monitorOf', 'sameMonitor', 'hasWindowOn', 'currentDesktopOn', 'workArea', 'outputUnderCursor', 'isOnScreen',
     'startSessionFor', 'startSession', 'extendSession', 'closeSession', 'joinSession', 'watchCaption', 'unwatchCaption',
     'onUserMoveResize', 'dialogSizeOf', 'framedOf', 'matchFor', 'tryAssign', 'assignSave', 'endSession',
@@ -4536,7 +4536,7 @@ test('shared layouts: a window placed on one desktop comes back on another', () 
     onDesktop(rt, 1, { x: 100, y: 100, width: 900, height: 600 }).emitClosed()
     const w = onDesktop(rt, 2, { x: 400, y: 300, width: 700, height: 500 })
     assert.deepEqual(frameOf(w), [100, 100, 900, 600])
-    assert.deepEqual(Object.keys(savedApp(rt, 'notes').d), ['*'], 'one layout, shared')
+    assert.deepEqual(Object.keys(savedApp(rt, 'notes').d), ['shared'], 'one layout, shared')
 })
 
 test('shared layouts: a window opening on another desktop while the app runs on the first is restored', () => {
@@ -4578,7 +4578,7 @@ test('shared layouts: the first close after switching keeps the other monitor\'s
     const w = onDesktop(rt, 1, { x: 0, y: 0, width: 800, height: 600 }, 'Left', 0)
     advanceClock(rt, 60000)
     w.emitClosed()
-    const saves = savedApp(rt, 'notes').d['*'].w.map((s) => s.c).sort()
+    const saves = savedApp(rt, 'notes').d.shared.w.map((s) => s.c).sort()
     assert.deepEqual(saves, ['Left', 'Right'], 'the other monitor\'s window is still saved')
 })
 
@@ -4594,7 +4594,7 @@ test('shared layouts: monitors stay independent, whichever desktop closes', () =
     w.emitMoveResizeStarted()
     w._setFrame({ x: 300, y: 200, width: 800, height: 600 })
     w.emitClosed()
-    const saves = savedApp(rt, 'notes').d['*'].w.map((s) => [s.c, s.o.n, s.x]).sort()
+    const saves = savedApp(rt, 'notes').d.shared.w.map((s) => [s.c, s.o.n, s.x]).sort()
     assert.deepEqual(saves, [['Left', 'DP-1', 300], ['Right', 'HDMI-A-1', 2100]], 'the other monitor keeps its part')
 })
 
@@ -4611,4 +4611,83 @@ test('shared layouts: a splash handing over is undone in the shared layout', () 
     main.pid = 2
     rt.trackWindow(main)
     assert.equal(savedApp(rt, LO), undefined)
+})
+
+test('shared layouts: a logout keeps the windows of every desktop', () => {
+    const rt = shared()
+    onDesktop(rt, 1, { x: 10, y: 10, width: 800, height: 600 }, 'One')
+    onDesktop(rt, 1, { x: 300, y: 300, width: 800, height: 600 }, 'Two')
+    onDesktop(rt, 2, { x: 900, y: 10, width: 700, height: 500 }, 'Three')
+    rt.shutdown()
+    assert.deepEqual(savedApp(rt, 'notes').d.shared.w.map((s) => s.c).sort(), ['One', 'Three', 'Two'])
+})
+
+test('shared layouts: a later close replaces the monitor\'s part, whichever desktop its windows were on', () => {
+    const rt = shared()
+    const one = onDesktop(rt, 1, { x: 10, y: 10, width: 800, height: 600 }, 'One')
+    const three = onDesktop(rt, 2, { x: 900, y: 10, width: 700, height: 500 }, 'Three')
+    one.emitClosed()
+    three.emitClosed()
+    assert.deepEqual(savedApp(rt, 'notes').d.shared.w.map((s) => s.c).sort(), ['One', 'Three'], 'closed together')
+    advanceClock(rt, 60000)
+    const again = onDesktop(rt, 1, { x: 0, y: 0, width: 800, height: 600 }, 'One')
+    advanceClock(rt, 60000)
+    again.emitClosed()
+    assert.deepEqual(savedApp(rt, 'notes').d.shared.w.map((s) => s.c), ['One'])
+})
+
+test('a desktop\'s first close keeps the other monitor\'s part of the layout it borrowed', () => {
+    const rt = buildRuntime()
+    const left = makeWindow({ cls: 'notes', caption: 'Left', desktop: 1, outputIndex: 0, x: 100, y: 100, width: 800, height: 600 })
+    const right = makeWindow({ cls: 'notes', caption: 'Right', desktop: 1, outputIndex: 1, x: 2100, y: 150, width: 900, height: 600 })
+    rt.trackWindow(left)
+    rt.trackWindow(right)
+    left.emitClosed()
+    right.emitClosed()
+    advanceClock(rt, 60000)
+    const w = makeWindow({ cls: 'notes', caption: 'Left', desktop: 3, outputIndex: 0, x: 0, y: 0, width: 800, height: 600 })
+    rt.trackWindow(w)
+    assert.deepEqual(frameOf(w), [100, 100, 800, 600], 'borrowed')
+    advanceClock(rt, 60000)
+    w.emitClosed()
+    const app = savedApp(rt, 'notes')
+    assert.deepEqual(app.d['desk-uuid-3'].w.map((s) => s.c).sort(), ['Left', 'Right'], 'desktop 3 keeps the other monitor\'s part')
+    assert.deepEqual(app.w.map((s) => s.c).sort(), ['Left', 'Right'], 'so does the latest layout')
+})
+
+test('switching to shared layouts and back keeps the all-desktops windows\' own layout', () => {
+    const rt = buildRuntime()
+    saveOn(rt, 'player', 'all', { x: 1500, y: 800, width: 400, height: 250 })
+    advanceClock(rt, 60000)
+    saveOn(rt, 'player', 1, { x: 10, y: 10, width: 640, height: 480 })
+    const sharedRt = shared(rt.blobRef())
+    sharedRt.shutdown()
+    const back = buildRuntime(sharedRt.blobRef())
+    const w = makeWindow({ cls: 'player', caption: 'Doc', desktop: 'all', x: 0, y: 0, width: 640, height: 480 })
+    back.trackWindow(w)
+    assert.deepEqual([w.x, w.width], [1500, 400])
+})
+
+test('a logout keeps each desktop\'s layout to its own windows, on every monitor', () => {
+    const rt = buildRuntime()
+    rt.trackWindow(makeWindow({ cls: 'notes', caption: 'Left', desktop: 1, outputIndex: 0, x: 100, y: 100, width: 800, height: 600 }))
+    rt.trackWindow(makeWindow({ cls: 'notes', caption: 'Right', desktop: 1, outputIndex: 1, x: 2100, y: 150, width: 900, height: 600 }))
+    rt.trackWindow(makeWindow({ cls: 'notes', caption: 'Two', desktop: 2, outputIndex: 1, x: 2300, y: 300, width: 800, height: 500 }))
+    rt.shutdown()
+    const d = savedApp(rt, 'notes').d
+    assert.deepEqual(d['desk-uuid-1'].w.map((s) => s.c).sort(), ['Left', 'Right'])
+    assert.deepEqual(d['desk-uuid-2'].w.map((s) => s.c), ['Two'], 'not desktop 1\'s windows, closed just before')
+})
+
+test('shared layouts: a quick reopen, move and close replaces the window\'s earlier close', () => {
+    const rt = shared()
+    onDesktop(rt, 1, { x: 100, y: 100, width: 900, height: 600 }).emitClosed()
+    advanceClock(rt, 400)
+    const w = onDesktop(rt, 1, { x: 0, y: 0, width: 900, height: 600 })
+    assert.deepEqual(frameOf(w), [100, 100, 900, 600])
+    w.emitMoveResizeStarted()
+    w._setFrame({ x: 600, y: 300, width: 900, height: 600 })
+    advanceClock(rt, 400)
+    w.emitClosed()
+    assert.deepEqual(savedApp(rt, 'notes').d.shared.w.map((s) => s.x), [600])
 })

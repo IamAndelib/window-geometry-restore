@@ -42,9 +42,9 @@ Item {
     property real lastClosedAt: 0
     // Added to the clock for close times, so they come after every saved one (followSavedCloses).
     property real closeOffset: 0
-    // Persisted (State, types/state.d.ts). A desktop's layout keeps each monitor's part until the
-    // app's next close on that monitor (or of a window placed from it), so a crash or power loss
-    // still restores the last layout.
+    // Persisted (State, types/state.d.ts). A layout (a desktop's, or the one desktops share) keeps
+    // each monitor's part until the app's next close on that monitor (or of a window placed from
+    // it), so a crash or power loss still restores the last layout.
     property var store: Engine.newState()
     // Runtime, per group (Group: an app on one desktop key, see desktopKeyOf) with open windows.
     property var live: ({})
@@ -159,12 +159,15 @@ Item {
             lastWritten = raw
         }
         store = result.state
-        if (!perDesktop) Engine.shareLatest(store, layoutKeyOf('*'))
+        if (!perDesktop) Engine.shareLatest(store, Engine.SHARED_KEY)
         followSavedCloses()
         var removed = Engine.pruneExpired(store, Date.now())
         var count = 0
         for (var cls in store.apps) {
-            for (var key in store.apps[cls].desktops) count += store.apps[cls].desktops[key].saves.length
+            // Only the layouts restored from: desktops' own ones stay for switching back.
+            for (var key in store.apps[cls].desktops) {
+                if (perDesktop || key === Engine.SHARED_KEY) count += store.apps[cls].desktops[key].saves.length
+            }
         }
         log('loaded ' + count + ' saved window(s) for ' + Object.keys(store.apps).length + ' app(s)' +
             (removed > 0 ? ', pruned ' + removed + ' expired app(s)' : ''))
@@ -248,7 +251,7 @@ Item {
      * @returns {string}
      */
     function layoutKeyOf(desktopKey) {
-        return perDesktop ? desktopKey : '*'
+        return perDesktop ? desktopKey : Engine.SHARED_KEY
     }
 
     // Puts a tracked window in the group of its app on its current desktop key.
@@ -266,7 +269,7 @@ Item {
             live[entry.groupKey] = {
                 key: entry.groupKey, cls: entry.cls, desktopKey: entry.desktopKey, layoutKey: layoutKeyOf(entry.desktopKey), label: entry.label,
                 legacyCls: entry.resourceClass !== entry.cls ? entry.resourceClass : null,
-                open: [], buffer: [], session: null, settled: false
+                open: [], buffer: [], session: null, settled: false, borrowed: null
             }
         }
         live[entry.groupKey].open.push(entry.id)
@@ -868,6 +871,7 @@ Item {
             fields.framed = entry.framed
             // When it closed, in close order (equal matches are ranked by it: Engine.closeRanks).
             fields.closedAt = nextCloseTime()
+            fields.closedOn = entry.desktopKey
             // The tile as last seen while the window was open: on close, KWin lets go of the window
             // before scripts hear of it, and resets the quick-tile split if no quick tile is used.
             var current = away ? null : describeTile(w.tile)
@@ -949,8 +953,11 @@ Item {
     }
 
     // The windows that closed together on one monitor (each within BURST_MS of the next) become
-    // that monitor's part of the app's layout on this desktop. Other monitors keep theirs, except
-    // the saves these windows were placed from: a window moved here keeps no save where it left.
+    // that monitor's part of the group's layout (layoutKeyOf), or of the latest layout it
+    // restored from (borrowed). Other monitors keep theirs, except the saves these windows were
+    // placed from: a window moved here keeps no save where it left. Desktops sharing a layout
+    // close their groups one after another (a logout): the windows other desktops closed on this
+    // monitor in the same burst stay part of it.
     /**
      * @param {Group} group
      * @param {SavedScreen | null} monitor
@@ -979,11 +986,17 @@ Item {
             if (from) replaced.push(from)
             last = closed[j].closeTime
         }
-        var layout = Engine.layoutFor(store, group.cls, group.layoutKey)
+        var own = Engine.layoutFor(store, group.cls, group.layoutKey)
+        var layout = own || group.borrowed
+        var sharedBurst = own ? burstBefore(own.saves, saves[0].closedAt) : []
         var kept = []
         for (var k = 0; layout && k < layout.saves.length; k++) {
             var save = layout.saves[k]
-            if (sameMonitor(save.output, monitor)) continue
+            if (sameMonitor(save.output, monitor)) {
+                // Another desktop's close: this group's own earlier ones are replaced, as always.
+                if (sharedBurst.indexOf(save) !== -1 && save.closedOn !== group.desktopKey && replaced.indexOf(save) === -1) kept.push(save)
+                continue
+            }
             // By identity: the store keeps a layout's save objects while the script runs (recordLayout
             // and the sessions reuse them). A monitor the app still has windows on keeps them until
             // its own closes rewrite it, so a crash meanwhile loses nothing.
@@ -1006,6 +1019,24 @@ Item {
             })
         }
         return true
+    }
+
+    // The saves that closed in the burst ending at `start` (each within BURST_MS of the next, by
+    // close time, on any monitor, as closeRanks reads bursts).
+    /**
+     * @param {Save[]} saves
+     * @param {number} start
+     * @returns {Save[]}
+     */
+    function burstBefore(saves, start) {
+        var earlier = saves.filter(function (s) { return s.closedAt > 0 && s.closedAt <= start })
+        earlier.sort(function (a, b) { return b.closedAt - a.closedAt })
+        var burst = []
+        for (var i = 0; i < earlier.length && start - earlier[i].closedAt <= Engine.BURST_MS; i++) {
+            burst.push(earlier[i])
+            start = earlier[i].closedAt
+        }
+        return burst
     }
 
     // ---- screens and monitors --------------------------------------------------------------
@@ -1132,7 +1163,7 @@ Item {
 
     // ---- restore sessions ------------------------------------------------------------------
 
-    // A fresh start restores the app's whole layout on this desktop, each window back on its own
+    // A fresh start restores the app's whole layout (layoutKeyOf), each window back on its own
     // monitor. An app already running here restores a new window only from the layout of the
     // monitor KWin opened it on, and only if the app has no other window there.
     // An app with only windows set aside open (see matchFor) hasn't started yet: a fresh start.
@@ -1163,7 +1194,7 @@ Item {
     function startSession(group, monitor) {
         var saved = Engine.layoutFor(store, group.cls, group.layoutKey)
         var borrowed = !saved && Engine.latestLayout(store, group.cls)
-        if (borrowed) saved = borrowed
+        if (borrowed) saved = group.borrowed = borrowed
         var legacy = !saved && !!group.legacyCls && !Engine.hasLayouts(store.apps[group.cls])
         if (legacy && group.legacyCls) saved = Engine.layoutFor(store, group.legacyCls, group.layoutKey)
         if (!saved) return false

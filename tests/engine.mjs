@@ -284,7 +284,7 @@ test('encode/decode round-trip preserves geometry fields, drops runtime flags', 
     state.apps['firefox'] = {
         lastAccess: 1234,
         saves: [
-            save({ caption: 'One', output: { x: 30, y: 40, serial: 'SER9', name: 'HDMI-1' } }),
+            save({ caption: 'One', output: { x: 30, y: 40, serial: 'SER9', name: 'HDMI-1' }, closedOn: 'desk-1' }),
             save({ caption: 'Two', output: null })
         ]
     }
@@ -299,7 +299,8 @@ test('encode/decode round-trip preserves geometry fields, drops runtime flags', 
     assert.equal(a.width, 800)
     assert.deepEqual(a.output, { x: 30, y: 40, serial: 'SER9', name: 'HDMI-1' })
     assert.equal(b.output, null)
-    assert.deepEqual(Object.keys(a).sort(), ['caption', 'closedAt', 'framed', 'free', 'height', 'maximized', 'output', 'tile', 'width', 'x', 'y'])
+    assert.deepEqual(Object.keys(a).sort(), ['caption', 'closedAt', 'closedOn', 'framed', 'free', 'height', 'maximized', 'output', 'tile', 'width', 'x', 'y'])
+    assert.equal(a.closedOn, '', 'the desktop a save closed on is runtime only')
     assert.equal(a.tile, null)
     assert.equal(a.free, null)
     const blob = JSON.parse(engine.encodeState(state))
@@ -784,10 +785,10 @@ test('shareLatest: every app\'s latest layout becomes its layout under the share
     const state = engine.newState()
     engine.recordLayout(state, 'a', 'desk-1', [save({ caption: 'One' })], 5)
     engine.recordLayout(state, 'a', 'desk-2', [save({ caption: 'Two' })], 6)
-    engine.recordLayout(state, 'b', '*', [save({ caption: 'Old shared' })], 1)
+    engine.recordLayout(state, 'b', engine.SHARED_KEY, [save({ caption: 'Old shared' })], 1)
     engine.recordLayout(state, 'b', 'desk-1', [save({ caption: 'Newer' })], 7)
-    assert.equal(engine.shareLatest(state, '*'), 2)
-    assert.equal(engine.layoutFor(state, 'a', '*').saves[0].caption, 'Two', 'the latest close')
-    assert.equal(engine.layoutFor(state, 'b', '*').saves[0].caption, 'Newer', 'replaces an older shared layout')
-    assert.equal(engine.layoutFor(state, 'a', '*').lastAccess, 6)
+    assert.equal(engine.shareLatest(state, engine.SHARED_KEY), 2)
+    assert.equal(engine.layoutFor(state, 'a', engine.SHARED_KEY).saves[0].caption, 'Two', 'the latest close')
+    assert.equal(engine.layoutFor(state, 'b', engine.SHARED_KEY).saves[0].caption, 'Newer', 'replaces an older shared layout')
+    assert.equal(engine.layoutFor(state, 'a', engine.SHARED_KEY).lastAccess, 6)
 })

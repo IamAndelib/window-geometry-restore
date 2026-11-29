@@ -78,8 +78,9 @@ catch a broken check.
 Decided with the user after desktops 2 and 3 restored nothing for days: the windows an app left on
 desktop 1 never came back on a desktop it hadn't closed on yet.
 - **Setting** *Remember windows separately on each virtual desktop* (`perDesktop`), **off by
-  default**: one layout per app, kept under `*`, which every desktop restores. On, layouts are
-  kept per desktop as above.
+  default**: one layout per app, kept under `Engine.SHARED_KEY` (`shared`), which every desktop
+  restores. On, layouts are kept per desktop as above. Not under `*`: that is the all-desktops
+  windows' own layout in per-desktop mode, and switching would overwrite it.
 - **Runtime groups stay per desktop** in both modes: the original problem (a window on desktop 2
   not restored because the app runs on desktop 1) stays fixed. Only where a layout is kept
   changes (`layoutKey`).
@@ -87,5 +88,12 @@ desktop 1 never came back on a desktop it hadn't closed on yet.
   (`w`), read only; its first close gives the key its own. The "no fallback" decision above is
   reversed.
 - **Switching to shared** makes each app's latest layout its shared one at load, so nothing
-  needs migrating; the per-desktop layouts stay in the data for switching back.
+  needs migrating. The per-desktop layouts stay in the data: switching back within 30 days
+  brings back each desktop's layout from before the switch (they expire unused after that), and
+  a desktop without one borrows the latest.
+- **Logout in shared mode:** groups are per desktop but write one layout, one after another.
+  Each group's close keeps the saves other desktops closed on that monitor in the same burst
+  (`burstBefore`, `Save.closedOn`, runtime only), or only the last desktop's windows would be
+  remembered. Its own desktop's earlier closes are replaced as always.
+- **A borrowed layout's first close** keeps its other monitors' parts, as an own layout's does.
 - Monitors are parts of a layout, so they stay independent in both modes.

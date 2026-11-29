@@ -2,7 +2,7 @@
 
 Notable changes to Window Geometry Restore. Each release's GitHub notes are published from its section here.
 
-## [Unreleased]
+## [1.4.7] - 2026-11-29
 
 **Changes**
 - **Windows come back as you last left them on every virtual desktop.** Layouts were kept per desktop, with nothing on a desktop where you had never closed the app, so an app you had placed on desktop 1 opened in the middle of desktop 2. Now each app has one layout that every desktop shares, by default; it starts from your latest layout of each app, so nothing needs redoing.
@@ -11,7 +11,7 @@ Notable changes to Window Geometry Restore. Each release's GitHub notes are publ
 - The settings' tooltips wrap instead of running across the screen, and a shorter description keeps the settings button visible in the KWin Scripts list.
 
 **Under the hood**
-- Groups stay per desktop at runtime; only where their layout is kept changes (`layoutKey`). New real-KWin scenarios: a layout shared across desktops, the per-desktop fallback. Unit tests run per desktop and shared.
+- Groups stay per desktop at runtime; only where their layout is kept changes (`layoutKey`): its desktop, or `shared` (not `*`, the all-desktops windows' own layout, so switching back loses nothing). At a logout, the groups sharing a layout keep each other's windows closed in the same burst. New real-KWin scenarios: a layout shared across desktops, the per-desktop fallback, a logout with desktops sharing a layout. Unit tests run per desktop and shared.
 
 ## [1.4.6] - 2026-11-18
 

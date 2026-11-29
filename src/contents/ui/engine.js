@@ -10,8 +10,9 @@
 //           o: [{ k: appKey, c: caption }] }  optional: how this app's windows open before KWin
 //              names them (as app k, titled c; a web app named by a rule on its title)
 //         d holds one layout per virtual desktop (key: the desktop's id, or '*' for windows on
-//         all or several desktops); restores read only d. w is the latest layout from any
-//         desktop, kept so that versions without d still work.
+//         all or several desktops), or SHARED_KEY: the one layout all desktops share (the
+//         default setting). w is the latest layout from any desktop: what a key without a layout
+//         restores, and what versions without d read.
 //   save: { c: caption, x: globalX, y: globalY, w: width, h: height,
 //           o: { x, y, s: outputSerial, n: outputName }  output-relative position,
 //           t: tile (only when tiled at close):
@@ -25,7 +26,7 @@
 //           fr: 1 if KWin drew a title bar on it, 0 if not (unknown when missing; framedUnlike) }
 // Runtime saves (makeSave) use long names, never mutated: caption, x, y, width, height,
 // output { x, y, serial, name }, tile { kind, index | path, rel }, free, maximized (0-3), closedAt,
-// framed (true, false or null).
+// framed (true, false or null), closedOn (runtime only, not saved).
 // v1 blobs (which also stored desktop/activities/state flags) decode fine; those fields are
 // ignored.
 
@@ -34,6 +35,9 @@ var SCHEMA_VERSION = 2
 var EXPIRY_MS = 30 * 24 * 60 * 60 * 1000
 var MAX_APPS = 500
 var MAX_DESKTOP_KEY = 64
+// The layout key all desktops share when they aren't remembered separately (main.qml
+// layoutKeyOf). Not '*', the windows on all desktops' own layout when they are.
+var SHARED_KEY = 'shared'
 var MAX_TILE_DEPTH = 32
 
 // Matching and timings (main.qml)
@@ -385,7 +389,8 @@ function makeSave(fields) {
         free: fields.free || null,
         maximized: fields.maximized || 0,
         closedAt: fields.closedAt || 0,
-        framed: typeof fields.framed === 'boolean' ? fields.framed : null
+        framed: typeof fields.framed === 'boolean' ? fields.framed : null,
+        closedOn: fields.closedOn || ''
     }
 }
 
@@ -818,7 +823,7 @@ function nearSize(size, save) {
     return Math.abs(size.width - save.width) <= save.width / 5 && Math.abs(size.height - save.height) <= save.height / 5
 }
 
-// What recordLayout replaces for an app on one desktop, to put back with undoLayout.
+// What recordLayout replaces for an app under one layout key, to put back with undoLayout.
 /**
  * @param {State} state
  * @param {string} cls
@@ -830,7 +835,7 @@ function layoutBefore(state, cls, key) {
     return { layout: layoutFor(state, cls, key), saves: app ? app.saves : [], lastAccess: app ? app.lastAccess : 0 }
 }
 
-// Puts back what an app's layout on one desktop was before `recorded` was recorded, unless it has
+// Puts back what an app's layout under one key was before `recorded` was recorded, unless it has
 // changed since. An app left without data is removed. Returns whether it was put back.
 /**
  * @param {State} state
@@ -845,7 +850,7 @@ function undoLayout(state, cls, key, recorded, before) {
     if (!app || layoutFor(state, cls, key) !== recorded) return false
     if (before.layout) app.desktops[key] = before.layout
     else delete app.desktops[key]
-    // The app's latest layout and use: only if no other desktop's close has set them since.
+    // The app's latest layout and use: only if no other key's close has set them since.
     if (app.saves === recorded.saves) app.saves = before.saves
     if (app.lastAccess === recorded.lastAccess && before.lastAccess) app.lastAccess = before.lastAccess
     if (!hasData(app)) delete state.apps[cls]
@@ -884,7 +889,7 @@ function latestLayout(state, cls) {
     return app && app.saves.length ? { lastAccess: app.lastAccess, saves: app.saves } : null
 }
 
-// The layout an app left on one desktop: { lastAccess, saves } or null.
+// The layout an app left under one key (a desktop, or SHARED_KEY): { lastAccess, saves } or null.
 /**
  * @param {State} state
  * @param {string} cls
