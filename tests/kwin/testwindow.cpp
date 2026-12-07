@@ -1,6 +1,6 @@
 // A test window for the KWin sandbox (tests/kwin/sandbox.py builds it).
 //
-//   testwindow APP_ID TITLE [WIDTHxHEIGHT] [fixed] [dialog] [frameless] [maximized] [maximize-late] [retitle=NEW] [retitle-ms=MS]
+//   testwindow APP_ID TITLE [WIDTHxHEIGHT] [fixed] [dialog] [frameless] [maximized] [maximize-late] [log-resizes] [retitle=NEW] [retitle-ms=MS]
 //
 // The app id becomes the window's resourceClass in KWin, so scenarios can run
 // several apps side by side. "fixed" makes the window non-resizable; "maximized"
@@ -9,15 +9,32 @@
 // asks KWin for no title bar (QGIS's splash, Kdenlive's welcome screen). "maximize-late" asks to be
 // maximized just after showing, before KWin confirms the window (Kdenlive). "retitle=NEW"
 // changes the title to NEW shortly after the window is shown (300 ms, or MS), as browsers do.
+// "log-resizes" prints "RESIZE <w> <h>" to stderr for every size the window takes (its client
+// size, without the title bar), so a scenario can tell a size the app was sent on the way.
 #include <QColor>
 #include <QGuiApplication>
 #include <QPainter>
 #include <QRasterWindow>
+#include <QResizeEvent>
 #include <QTimer>
+
+#include <cstdio>
 
 class Window : public QRasterWindow
 {
+public:
+    bool logResizes = false;
+
 protected:
+    void resizeEvent(QResizeEvent *event) override
+    {
+        if (logResizes) {
+            std::fprintf(stderr, "RESIZE %d %d\n", event->size().width(), event->size().height());
+            std::fflush(stderr);
+        }
+        QRasterWindow::resizeEvent(event);
+    }
+
     void paintEvent(QPaintEvent *) override
     {
         QPainter(this).fillRect(QRect(QPoint(), size()), QColor(0x3b, 0x6e, 0xa5));
@@ -33,6 +50,7 @@ int main(int argc, char **argv)
     }
     QGuiApplication::setDesktopFileName(args[1]);
     Window window;
+    window.logResizes = args.contains(QStringLiteral("log-resizes"));
     window.setTitle(args[2]);
     QSize size(800, 500);
     if (args.size() > 3 && args[3].contains(QLatin1Char('x'))) {

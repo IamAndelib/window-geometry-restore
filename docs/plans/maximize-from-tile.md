@@ -77,7 +77,117 @@ The same results were measured again with step 2's timing, in a declarative scri
 - a drag down gave the floating size.
 
 In a declarative script, `Tile` has no `windowGeometry`: the tile's area is `absoluteGeometry`. The
-builder checks in KWin's source whether that includes the tile padding.
+builder checks in KWin's source whether that includes the tile padding (it doesn't: see
+*Feasibility checks*, 4).
+
+## Feasibility checks (2026-12-08)
+The design's unverified points, checked in the nested KWin (6.8.2 in the container) with a
+throwaway declarative script: the swap at maximize time and the `Qt.callLater` re-tile, as in steps
+1 and 2. The test app logs every size it takes (`testwindow log-resizes`, read with
+`Sandbox.resizes`). Sizes below are client sizes: frame minus the 36 px title bar. Window tiled
+left (960×1080, client 960×1044), floating 1000×650 (client 1000×614). The lists are the sizes the
+app took from the restore (or the drag) on.
+
+**1. Wayland, animations off: passes.**
+
+| | KWin alone | With the swap |
+|---|---|---|
+| title-bar double-click | 1000×614 | 960×1044 |
+| shortcut | 1000×614 | 960×1044 |
+| gentle drag down | 1000×614 | 1000×614 |
+
+Dragging the re-tiled window out of its tile afterwards gives 1000×614 (the floating size). The same
+lists with KWin alone show that the log catches the flash.
+
+**2. Animations on: passes.** The sandbox's KWin ran OpenGL ES compositing with the maximize effect
+loaded and the default animation speed. All three paths give the same lists as without animations,
+and the log has one `maximizedChanged` (the app's confirmation) per user action. What the effect
+draws can only be judged by eye, in the live check (5).
+
+**3. XWayland (the app through `QT_QPA_PLATFORM=xcb`): fails.**
+- Shortcut restore: 960×1044. Passes (4 runs).
+- Double-click restore: 1000×614, then 960×1044, in 4 runs out of 4. **The floating size reaches
+  the app.**
+- Gentle drag down: 960×1044, 1920×1044, then 1000×614. It ends at the floating size, but **the app
+  gets the tile size and the maximized size again** from the swap-back.
+- Fast drag and Meta+drag (3b): 1000×614 only.
+- Dragging out of the tile afterwards: 1000×614.
+
+Cause, in `x11window.cpp`:
+- `X11Window::moveResizeInternal` sends the X configure at once for every geometry change, unless
+  geometry updates are blocked. Only `maximize()` blocks them, around its own work.
+- So each write the script makes in one call stack (`frameGeometry`, each `setMaximize`, `manage`)
+  reaches an X11 app as its own configure. There is no zero-length timer that merges them, as
+  `scheduleConfigure` does for Wayland windows.
+- Whether the app takes the intermediate size depends on timing: when two configures reach it
+  together, the app took only the last. Hence the shortcut path passing and the double-click path
+  not.
+- The swap at maximize time (restore, then maximize) didn't show in any X11 run, for the same
+  reason. It is two configures as well.
+
+Also on X11:
+- `maximize()` confirms at once: `maximizedChanged` comes before the scheduled re-tile.
+- The restore to the swapped target is a frame change at once, before the re-tile. The floating
+  geometry must not be taken from frame changes while a maximize from a tile is under way: the
+  throwaway script did that at first, and dragging out of the tile then kept the tile size.
+
+**Approach A's "one configure" holds for Wayland windows only.** Choosing what X11 windows get is
+the user's call; the options include leaving them to KWin's behaviour (no swap), or accepting the
+flash for them.
+
+**3b. Fast drag down and Meta+drag: passes, with a 0 ms timer.**
+- A fast drag (press, then one pointer jump of 300×400 px) and a Meta+drag (the jump right after
+  the press) both lose the race: KWin un-maximizes to the swapped target in the same event that
+  starts the move. `maximizedAboutToChange(0)` arrives with `move` set, before the script's
+  deferred call.
+- The script tracks the requested mode from `maximizedAboutToChange`. Its deferred call sees the
+  window no longer requested maximized, skips the swap-back, and sets the floating size.
+- Both end at 1000×650, at the same place as with KWin alone. The KWin log has a single
+  `maximizedAboutToChange(0)`: no re-maximize during the drag.
+- KWin doesn't undo a resize during the move, so the drop (`interactiveMoveResizeFinished`) isn't
+  needed. On Wayland, each commit during an interactive move places the frame from the pointer and
+  `interactiveMoveOffset`, a fraction of the size (`XdgToplevelWindow::handleRoleCommit`,
+  `nextInteractiveMoveGeometry`). The script only needs to set the size: KWin keeps the grab point.
+- **The deferred call must be a zero-length `Timer`, not `Qt.callLater`.** With `Qt.callLater`
+  the app first got the tile size (960×1044, then 1000×614), because KWin's configure timer, started
+  as it un-maximizes, ran before the posted call. A 0 ms `Timer` started at
+  `interactiveMoveResizeStarted` is due before KWin's configure timer and runs first: 1000×614 only,
+  in 3 runs out of 3 for each path. The gentle drag gives the same with either.
+
+**4. Older KWin (6.4.0, 6.5.0, 6.6.0, 6.7.0 against 6.8; source from invent.kde.org): the same
+logic, with the differences below.**
+
+| | 6.4–6.6 | 6.7 | 6.8 |
+|---|---|---|---|
+| `maximize()` (Wayland and X11): early return on the same mode, `exitQuickTileMode` for any mode but restore, restore geometry kept while tiled | same | same | — |
+| Wayland un-maximize | takes the restore geometry's position and size | keeps its center, at least the minimum size | as 6.7 |
+| `requestTile()`: un-maximize first, `setGeometryRestore(quickTileGeometryRestore())` from no tile, then the tile's window geometry | same | same | — |
+| `scheduleConfigure`: single-shot `QTimer`, interval 0 | same | same | — |
+| `Tile::manage`, `absoluteGeometryChanged`, `windowGeometryChanged` | same | same | — |
+| `Tile::absoluteGeometry` relative to | the output's full geometry | its maximize area (no panels) | as 6.7 |
+
+- The un-maximize difference gives the same result for a target at least the window's minimum size,
+  which a tile area is.
+- X11's `maximize()` differs only in `constrainFrameSize` arguments and shaded windows (6.4).
+- A drag moves a maximized window the same way in all of them (`processDecorationMove`,
+  `updateInteractiveMoveResize`). 6.4–6.6 place a moving Wayland window at commit from the pointer
+  and `interactiveMoveOffset` as well, without 6.7's confinement step.
+
+**The tile's window area** (`Tile::windowGeometry`, which `manage` moves the window to, isn't
+scriptable in any version):
+- 6.4–6.6: `absoluteGeometry` ∩ the maximize area of the tile's desktop, minus the padding;
+- 6.7–6.8: `absoluteGeometry` ∩ the output's geometry, minus the padding.
+- The padding is the full `padding` against the screen's edges and half of it between tiles. Quick
+  tiles have padding 0; custom tiles have the layout's padding (4 by default).
+- `absoluteGeometry` doesn't include the padding. Since 6.7's `absoluteGeometry` lies inside the
+  maximize area, one formula fits every version: `absoluteGeometry` ∩
+  `clientArea(MaximizeArea, …)`, minus the padding.
+- Measured on a quick tile only (padding 0, no panel), where it equals `absoluteGeometry`.
+
+**5. Live check on the user's desktop: not done yet** (deferred to a later task).
+
+Source read: KWin 6.8.4 from the distribution's source package. `window.cpp` and
+`xdgshellwindow.cpp` are identical to the copy the measurement above used.
 
 ## Approaches
 - **A. Swap KWin's restore target (picked).** While the window is maximized, KWin's restore
