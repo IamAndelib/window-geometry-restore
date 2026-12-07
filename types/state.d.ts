@@ -28,6 +28,8 @@ interface Save extends Geometry {
     /** KWin's maximize mode at close (0 none, 1 vertical, 2 horizontal, 3 both); x/y/width/height
      *  are then the normal geometry to return to. */
     maximized: number
+    /** The tile it was in before it was maximized (saved as mt); null when it wasn't tiled. */
+    maxTile: TileRef | null
     /** When the window closed (ms, strictly increasing per close: close order). 0 for saves from
      *  older versions. */
     closedAt: number
@@ -40,7 +42,7 @@ interface Save extends Geometry {
 }
 
 /** What Engine.makeSave is built from. */
-type SaveFields = Geometry & { caption?: string; tile?: TileRef | null; free?: Geometry | null; maximized?: number; closedAt?: number; framed?: boolean | null; closedOn?: string }
+type SaveFields = Geometry & { caption?: string; tile?: TileRef | null; free?: Geometry | null; maximized?: number; maxTile?: TileRef | null; closedAt?: number; framed?: boolean | null; closedOn?: string }
 
 /** An app's windows on one desktop. `saves` are in close order, the save closed last at the end:
  *  finalizeMonitor appends the closing monitor's part after the others' (kept in their order).
@@ -79,6 +81,7 @@ interface EncodedSave {
     t?: EncodedTile
     f?: EncodedRect & { o: EncodedOutput | null }
     max?: number
+    mt?: EncodedTile
     /** Close time (optional; older versions ignore it). */
     ct?: number
     /** 1 framed by KWin (a title bar), 0 not (optional; older versions ignore it). */

@@ -299,7 +299,7 @@ test('encode/decode round-trip preserves geometry fields, drops runtime flags', 
     assert.equal(a.width, 800)
     assert.deepEqual(a.output, { x: 30, y: 40, serial: 'SER9', name: 'HDMI-1' })
     assert.equal(b.output, null)
-    assert.deepEqual(Object.keys(a).sort(), ['caption', 'closedAt', 'closedOn', 'framed', 'free', 'height', 'maximized', 'output', 'tile', 'width', 'x', 'y'])
+    assert.deepEqual(Object.keys(a).sort(), ['caption', 'closedAt', 'closedOn', 'framed', 'free', 'height', 'maxTile', 'maximized', 'output', 'tile', 'width', 'x', 'y'])
     assert.equal(a.closedOn, '', 'the desktop a save closed on is runtime only')
     assert.equal(a.tile, null)
     assert.equal(a.free, null)
@@ -685,6 +685,17 @@ test('a maximized save round-trips its maximize mode; bad values are dropped', (
     for (const max of [0, 4, -1, 1.5, '3', null]) {
         assert.equal(decodeOne({ c: '', x: 0, y: 0, w: 800, h: 600, max }).maximized, 0, JSON.stringify(max))
     }
+})
+
+test('a save maximized over a tile keeps that tile (mt) through encode and decode', () => {
+    const maxTile = { kind: 'quick', index: 0, rel: { x: 0, y: 0, width: 0.7, height: 1 } }
+    const [s] = roundTrip([save({ maximized: 3, maxTile })])
+    assert.deepEqual(s.maxTile, maxTile)
+    assert.equal(s.maximized, 3)
+})
+
+test('older saves have no maxTile', () => {
+    assert.equal(decodeOne({ c: 'A', x: 1, y: 1, w: 10, h: 10 }).maxTile, null)
 })
 
 test('a maximize rule counts as a rule that sizes the window', () => {
