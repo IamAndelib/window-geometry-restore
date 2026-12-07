@@ -378,8 +378,9 @@ function makeWindow(fields) {
         // the script gets to do first on a gentle drag; a fast one gives it no time.
         _dragOutOfMaximize(x, y, between) {
             const full = { ...this._g }
-            this.emitMoveResizeStarted()
+            // KWin is in the move as it emits interactiveMoveResizeStarted.
             this.move = true
+            this.emitMoveResizeStarted()
             if (between) between()
             const restore = this._maxRestore
             this._emit('maximizedAboutToChange', 0)
@@ -389,6 +390,22 @@ function makeWindow(fields) {
             this._emit('maximizedChanged')
             this._setFrame({ x, y, width: restore.width, height: restore.height })
             this.move = false
+        },
+        // The user resizes a maximized window by a corner (Meta+right-drag): KWin un-maximizes it
+        // to the resized geometry (Window::updateInteractiveMoveResize: maximize(MaximizeRestore,
+        // geometry)). `between` runs after the resize started, before KWin un-maximizes.
+        _resizeOutOfMaximize(rect, between) {
+            this.resize = true
+            this.emitMoveResizeStarted()
+            if (between) between()
+            this._emit('maximizedAboutToChange', 0)
+            this._maxRestore = { ...rect }
+            this._pendingMaximize = undefined
+            this.maximizeMode = 0
+            this._setFrame({ ...rect })
+            this._emit('maximizedChanged')
+            this.resize = false
+            this.emitMoveResizeFinished()
         },
         // KWin's Window::requestTile: the free geometry at tiling time becomes the restore
         // geometry, and the tile is set before the window is moved into it.
@@ -4870,9 +4887,11 @@ test('a drag that ends still maximized swaps the tile target back', () => {
     const { w, left } = tiledLeft(rt)
     w.setMaximize(true, true)
     rt.flushLater()
+    w.move = true
     w.emitMoveResizeStarted()
     rt.flushLater()
     assert.deepEqual(w._maxRestore, FREE, 'precondition: KWin\'s drag would give the floating size')
+    w.move = false
     w.emitMoveResizeFinished()
     rt.flushLater()
     assert.deepEqual(w._maxRestore, left.absoluteGeometry)
@@ -5010,6 +5029,23 @@ test('handlers are disconnected when the window closes', () => {
     assert.deepEqual(names.map((n) => w._connected(n)), [1, 1, 1], 'precondition: connected')
     w.emitClosed()
     assert.deepEqual(names.map((n) => w._connected(n)), [0, 0, 0])
+})
+
+test('resized by a corner while maximized from a tile: the user\'s resize, not put back into the tile', () => {
+    const rt = buildRuntime()
+    const { w, left, entry } = tiledLeft(rt)
+    w.setMaximize(true, true)
+    rt.flushLater()
+    const calls = w._maximizeCalls
+    const resized = { x: 100, y: 80, width: 1500, height: 900 }
+    w._resizeOutOfMaximize(resized, () => rt.flushLater())
+    assert.equal(w._maximizeCalls, calls, 'no swap back for a resize')
+    rt.flushLater()
+    assert.equal(w._maximizeCalls, calls)
+    assert.equal(w.tile, null, 'not tiled in the middle of the resize')
+    assert.equal(left._managed, 0)
+    assert.deepEqual(frameOf(w), [100, 80, 1500, 900])
+    assert.equal(entry.maxTile, null)
 })
 
 test('X11 window maximized from a tile: no swap, still back to the tile on restore', () => {

@@ -1285,7 +1285,8 @@ Item {
     function onUserMoveResize(id) {
         var entry = tracked[id]
         if (!entry) return
-        if (entry.maxTile) startSwapBack(entry)
+        // A move only: KWin un-maximizes a resized window to the resized geometry itself.
+        if (entry.maxTile && entry.w.move) startSwapBack(entry)
         if (entry.userPlaced) return
         entry.userPlaced = true
         entry.provisional = null
@@ -2010,8 +2011,9 @@ Item {
             return
         }
         if (!entry.maxTile) return
-        if (w.move) {
-            // KWin's drag out of the maximize: floating, as for any window (startSwapBack).
+        if (w.move || w.resize) {
+            // The user's drag out of the maximize (floating, as for any window: startSwapBack),
+            // or a resize, which KWin un-maximizes to the resized geometry: theirs, not a restore.
             entry.maxTile = null
             return
         }
