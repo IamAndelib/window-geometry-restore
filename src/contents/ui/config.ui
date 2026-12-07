@@ -46,6 +46,16 @@ Everything works out of the box. The only thing you may ever need to change is t
     </widget>
    </item>
    <item>
+    <widget class="QCheckBox" name="kcfg_restoreMaximizedTile">
+     <property name="text">
+      <string>Restoring a maximized window puts it back into its tile</string>
+     </property>
+     <property name="toolTip">
+      <string>&lt;p&gt;A window maximized from a tile goes back into that tile when you restore it, and dragging it out of the tile afterwards gives back its floating size.&lt;/p&gt;&lt;p&gt;Dragging it down off the top while maximized gives its floating size, as for any maximized window.&lt;/p&gt;&lt;p&gt;When off, KWin restores it floating.&lt;/p&gt;</string>
+     </property>
+    </widget>
+   </item>
+   <item>
     <widget class="QCheckBox" name="kcfg_perDesktop">
      <property name="text">
       <string>Remember windows separately on each virtual desktop</string>

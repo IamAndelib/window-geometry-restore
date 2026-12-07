@@ -284,6 +284,13 @@ interface Entry {
     tile: TileRef | null
     free: Geometry | null
     pendingTile: PendingTile | null
+    /** The tile it was maximized from, while maximized (main.qml onMaximizeAboutToChange). */
+    maxTile: MaxTile | null
+    /** The script is changing KWin's restore target (swapRestoreTarget): not the user's maximize. */
+    swapping: boolean
+    /** The maximize mode KWin last requested (maximizedAboutToChange); maximizeMode is only what
+     *  the app confirmed. */
+    requestedMode: number
     captionHandler: KHandler | null
     moveHandler: KHandler | null
     geometryHandler: KHandler | null
@@ -291,7 +298,30 @@ interface Entry {
     desktopsHandler: KHandler | null
     outputHandler: KHandler | null
     desktopFileHandler: KHandler | null
+    maximizeHandler: KHandler | null
+    maximizedHandler: KHandler | null
+    moveFinishedHandler: KHandler | null
 }
+
+/** The tile a window was maximized from, noted as KWin was about to maximize it. */
+interface MaxTile {
+    tile: KTile
+    ref: TileRef | null
+    output: KOutput
+    desktopKey: string
+    /** The tile's window area (main.qml tileAreaOf), taken before KWin's quick-split reset;
+     *  null if unreadable. */
+    area: PixelRect | null
+    rel: Rel | null
+    /** The maximize mode, as last requested. */
+    mode: number
+    /** KWin's restore target is `area` (swapRestoreTarget), not the floating geometry. */
+    swapped: boolean
+}
+
+/** A drag of a window maximized from a tile, waiting for the swap back to `free` (main.qml
+ *  startSwapBack). */
+interface SwapBack { id: string; free: Geometry }
 
 /** A geometry write that hasn't stuck yet. */
 interface Retry { id: string; target: PixelRect; tries: number; born: number }
