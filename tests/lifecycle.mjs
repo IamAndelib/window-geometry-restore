@@ -5544,7 +5544,7 @@ test('reopened, quick tile pending activation: maximized right after the quick-t
     assert.equal(w.maximizeMode, 0, 'not maximized while it waits: into the tile first')
     assert.deepEqual(frameOf(w), [300, 200, 1000, 650], 'waits at its floating geometry')
 
-    advanceClock(rt, 2000)
+    advanceClock(rt, 500)
     w._activate()
     assert.equal(w.tile, left)
     assert.deepEqual(w._restoreGeometry, FREE)
@@ -5587,9 +5587,12 @@ test('reopened maximized over a quick tile, never activated in time: maximized a
     const { w, entry, left } = reopenedWaiting(rt)
     rt.tick()
     assert.ok(rt.tickRef().running, 'the timer keeps running for the deadline')
-    advanceClock(rt, Engine.RESTORE_TIMEOUT_MS + 1)
+    advanceClock(rt, Engine.MAXIMIZE_TILE_WAIT_MS)
     rt.tick()
-    assert.equal(w.maximizeMode, 3, 'maximized as it was saved')
+    assert.equal(w.maximizeMode, 0, 'not before its deadline')
+    advanceClock(rt, Engine.TICK_MS)
+    rt.tick()
+    assert.equal(w.maximizeMode, 3, 'maximized as it was saved, at the next tick past its deadline')
     assert.deepEqual(w._maxRestore, FREE, 'its floating geometry to return to')
     assert.equal(entry.maxTile, null, 'no tile noted')
     assert.equal(entry.pendingTile, null)
@@ -5601,6 +5604,35 @@ test('reopened maximized over a quick tile, never activated in time: maximized a
     assert.equal(w.tile, null, 'a later activation does nothing')
     assert.equal(left._managed, 0)
     assert.equal(w._maximizeCalls, calls, 'no further maximize')
+})
+
+test('reopened maximized over a quick tile, activated just before its deadline: tiled, then maximized', () => {
+    const rt = buildRuntime()
+    const { w, entry, left } = reopenedWaiting(rt)
+    advanceClock(rt, Engine.MAXIMIZE_TILE_WAIT_MS - 1)
+    rt.tick()
+    w._activate()
+    assert.equal(w.tile, left)
+    assert.deepEqual(w._restoreGeometry, FREE)
+    rt.flushLater()
+    advanceClock(rt, Engine.TICK_MS)
+    rt.tick()
+    assert.equal(w.maximizeMode, 3)
+    assert.equal(entry.maxTile && entry.maxTile.tile, left, 'maximized from its tile')
+    assert.deepEqual(w._maxRestore, left.absoluteGeometry)
+})
+
+test('a plain quick-tiled save keeps its long wait for activation', () => {
+    const rt = buildRuntime()
+    saveTiled(rt, 'doc', makeQuickRoot(outputs[0]).tiles[0])
+    const other = makeWindow({ cls: 'other', caption: 'Other' })
+    other._activate()
+    const w = reopen(rt, 'doc')
+    advanceClock(rt, Engine.RESTORE_TIMEOUT_MS - 1)
+    rt.tick()
+    w._activate()
+    assert.equal(w.tile, quickRootOf(outputs[0]).tiles[0])
+    assert.equal(w.maximizeMode, 0)
 })
 
 test('reopened maximized over a quick tile, moved by the user before activation: floating where dropped, as a drag out of today\'s maximize', () => {
@@ -5636,7 +5668,7 @@ test('reopened maximized over a quick tile, sent to another desktop before activ
     assert.equal(w.tile, null)
 })
 
-test('reopened maximized over a quick tile, renamed after its restore window: maximized as before', () => {
+test('reopened maximized over a quick tile, renamed later, before the timer gave its tile up: maximized as before', () => {
     const rt = buildRuntime()
     closedMaximizedFromLeft(rt)
     const other = makeWindow({ cls: 'other', caption: 'Other' })
@@ -5645,7 +5677,7 @@ test('reopened maximized over a quick tile, renamed after its restore window: ma
     rt.trackWindow(w)
     assert.equal(w.maximizeMode, 0, 'precondition: waits for activation')
     // Open for the restore window (no longer fresh: the restore isn't undone, the window only
-    // changes app), its quick tile not yet given up.
+    // changes app); no tick has given its quick tile up yet.
     advanceClock(rt, Engine.RESTORE_TIMEOUT_MS)
     renameTo(w, 'another', 'Another')
     assert.equal(w.maximizeMode, 3, 'maximized, as the restore left it')

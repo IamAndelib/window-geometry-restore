@@ -46,6 +46,9 @@ var MAX_TILE_DEPTH = 32
 var CAPTION_FALLBACK = 80
 var BURST_MS = 1500
 var RESTORE_TIMEOUT_MS = 10000
+// A window saved maximized waits this long for focus to go into its quick tile, then is maximized
+// without it: KWin normally activates a new window in the same event, so this covers a slow one.
+var MAXIMIZE_TILE_WAIT_MS = 1000
 // A window renamed this soon after opening, untouched, teaches how its app opens (observed:
 // ~0.8 s; a user navigating a browser tab takes longer). A predicted window that isn't renamed
 // within PREDICTION_MS was mispredicted: then it is no longer fresh, so it only changes app.

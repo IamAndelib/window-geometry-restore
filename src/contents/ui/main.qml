@@ -1888,8 +1888,10 @@ Item {
     function startTile(entry, tiling, until) {
         if (!tiling.tile) {
             cancelPendingTile(entry)
+            // One to be maximized waits only briefly, at its floating geometry (MAXIMIZE_TILE_WAIT_MS).
+            var wait = tiling.maximize ? Math.min(until, Date.now() + Engine.MAXIMIZE_TILE_WAIT_MS) : until
             /** @type {PendingTile} */
-            var pending = { index: tiling.quick, rel: tiling.rel, output: tiling.output, free: tiling.free || null, maximize: tiling.maximize || 0, until: until, handler: null }
+            var pending = { index: tiling.quick, rel: tiling.rel, output: tiling.output, free: tiling.free || null, maximize: tiling.maximize || 0, until: wait, handler: null }
             pending.handler = connectSignal(entry.w, 'activeChanged', function () { quickTileWhenActive(entry.id) })
             if (!pending.handler) {
                 if (tiling.maximize) maximizeAfterTile(entry, tiling.maximize)
