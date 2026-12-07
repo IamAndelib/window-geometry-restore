@@ -5484,6 +5484,31 @@ test('closed maximized from a tile: saved maximized, with the tile behind it', (
     assert.equal(s.t, undefined, 'not saved as tiled')
 })
 
+test('maximized from a tile, moved to another monitor, closed: saved maximized there without the tile', () => {
+    const rt = buildRuntime()
+    const { w } = tiledLeft(rt)
+    w.setMaximize(true, true)
+    rt.flushLater()
+    w._moveToOutput(outputs[1], { x: 2000, y: 0, width: 1280, height: 1024 })
+    w.emitClosed()
+    const [s] = savedApp(rt, 'app').w
+    assert.equal(s.o.n, 'HDMI-A-1')
+    assert.equal(s.max, 3)
+    assert.equal(s.mt, undefined, 'not a tile on a monitor it was never in')
+})
+
+test('maximized from a tile, sent to another desktop, closed: saved maximized there without the tile', () => {
+    const rt = buildRuntime()
+    const { w } = tiledLeft(rt)
+    w.setMaximize(true, true)
+    rt.flushLater()
+    w._moveToDesktop(2)
+    w.emitClosed()
+    const [s] = savedApp(rt, 'app').d['desk-uuid-2'].w
+    assert.equal(s.max, 3)
+    assert.equal(s.mt, undefined, 'not a tile of another desktop')
+})
+
 test('reopened: tiled then maximized in one go, and restoring it goes back to the tile', () => {
     const rt = buildRuntime()
     closedMaximizedFromLeft(rt)

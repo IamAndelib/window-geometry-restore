@@ -892,8 +892,10 @@ Item {
                 }
                 fields = copyGeometry(/** @type {Geometry} */ (onCurrentMonitor(entry.free, w)))
                 fields.maximized = w.maximizeMode
-                // Maximized from a tile: the tile too, to go back into it after a relaunch.
-                if (entry.maxTile) fields.maxTile = entry.maxTile.ref
+                // Maximized from a tile: the tile too, to go back into it after a relaunch. Not
+                // one it couldn't go back to now (moved to another monitor or desktop since, the
+                // tile gone), as its restore here wouldn't either.
+                if (entry.maxTile && maxTileUsable(entry)) fields.maxTile = entry.maxTile.ref
             } else if (entry.pendingTile && entry.pendingTile.maximize && entry.free) {
                 // Reopened maximized from a quick tile, closed before it got focus to go into the
                 // tile: saved as it was.
