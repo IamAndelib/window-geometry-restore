@@ -129,7 +129,15 @@ on, and how to test a change before it reaches anyone's desktop.
     active waits at the tile's rect instead; the pre-tile geometry is written just before the
     quick-tile action, which keeps the requested geometry (`moveResizeGeometry`, updated at
     once by a script write) as the one to return to. So the window is never shown at its
-    pre-tile geometry first.
+    pre-tile geometry first. A quick tile on another monitor than the window's is preceded by a
+    move there at the window's own size (`moveOntoOutput`), so the window is on that monitor at
+    once and is tiled in the same call when it is active.
+  - A save maximized from a tile (`mt`) is put into that tile the same way (the window waits at
+    its floating geometry for a quick tile), then maximized from a `Qt.callLater` scheduled
+    right after the tile step (`maximizeAfterTile`), so that the maximize notes the tile as a
+    user's does. Not in the same call: KDE Snap Overlay connects to a new window in
+    `windowAdded` too, maybe after this script, and has to see the window in its tile. A window
+    that doesn't get focus in time for its quick tile is maximized all the same, without it.
 - **While a window is open:**
   - its last tile and last floating geometry are recorded from KWin's signals;
   - its geometry on its own monitor (`home`) is kept while that monitor is unplugged.
@@ -144,6 +152,13 @@ on, and how to test a change before it reaches anyone's desktop.
     order L, R, T, B, TL, TR, BL, BR. They share one horizontal and one vertical split.
   - `relativeGeometry` is writable from scripts, and resizes every window in the tile.
   - Quick-tile actions (`slotWindowQuickTile*`) work on the active window.
+- **A new window** (6.8.4, `Workspace::addWaylandWindow`) is activated, when KWin activates it
+  on map, before `windowAdded` is emitted: a window restored in that call is already active.
+- **A move is applied at once on Wayland, a new size isn't** (6.8.4,
+  `XdgSurfaceWindow::moveResizeInternal`, `WaylandWindow::updateGeometry`): a geometry write at
+  the client size the window has updates its frame and its `output` at once (`frameGeometryChanged`,
+  then `outputChanged`); one with another size only once the app acknowledges the configure,
+  `output` with it.
 - **`Tile.manage()`** adds the window and requests the tile, and returns false when it can't.
   Requesting a tile saves the current geometry as the restore geometry.
 - **Monitor unplugged.** KWin first moves the window (its frame changes, on a screen list that

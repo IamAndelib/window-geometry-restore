@@ -228,15 +228,18 @@ interface PendingTile {
     output: KOutput
     /** The pre-tile geometry, written just before tiling. */
     free: PixelRect | null
+    /** The maximize mode to give the window once tiled (saved maximized from this tile), or 0. */
+    maximize?: number
     until: number
     handler: KHandler | null
 }
 
 /** How to tile a window (planTile): a tile to manage now, or a quick tile once it is active.
- *  `free`: the pre-tile geometry applySave wrote, if any. */
+ *  `free`: the pre-tile geometry applySave wrote, if any. `maximize`: the maximize mode to give
+ *  the window once tiled (a save maximized from this tile, applySave), if any. */
 type Tiling =
-    | { tile: KTile; quick?: undefined; rel?: Rel | null; free?: PixelRect | null }
-    | { tile?: undefined; quick: number; rel: Rel | null; output: KOutput; free?: PixelRect | null }
+    | { tile: KTile; quick?: undefined; rel?: Rel | null; free?: PixelRect | null; maximize?: number }
+    | { tile?: undefined; quick: number; rel: Rel | null; output: KOutput; free?: PixelRect | null; maximize?: number }
 
 /** A window's geometry on its own monitor, or the save a provisional placement came from. */
 type Home = Geometry & { maximized?: number; tile?: TileRef | null; free?: Geometry | null }

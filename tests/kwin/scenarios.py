@@ -516,20 +516,26 @@ def s_quick_tiled_window_on_unplugged_monitor():
         check(w["tile"] and w["tile"]["quick"] and abs(w["tile"]["rel"]["w"] - 0.65) < 0.01, "left tile at 65%%: %s" % w["tile"])
 
 
+def tile_left_maximize_and_close(sb):
+    """Alpha at 300,200 1000x650, quick-tiled left, maximized (KWin untiles it), closed."""
+    a = sb.open_app("org.example.alpha", "Alpha")
+    sb.set_geometry("Alpha", 300, 200, 1000, 650)
+    sb.activate("Alpha")
+    sb.probe("workspace.slotWindowQuickTileLeft(); return 1")
+    sb.settle(0.4)
+    sb.probe("win('Alpha').setMaximize(true, true); return 1")
+    sb.settle(0.5)
+    w = sb.window("Alpha")
+    check(w["maximized"] == 3 and w["tile"] is None, "precondition: KWin untiled it to maximize it: %s" % w)
+    a.close()
+
+
 def s_tiled_then_maximized():
-    """Tiled, then maximized (KWin untiles it), then closed: it reopens maximized, not tiled,
-    and unmaximizing gives back its geometry from before it was tiled."""
-    with sandbox(outputs=1) as sb:
-        a = sb.open_app("org.example.alpha", "Alpha")
-        sb.set_geometry("Alpha", 300, 200, 1000, 650)
-        sb.activate("Alpha")
-        sb.probe("workspace.slotWindowQuickTileLeft(); return 1")
-        sb.settle(0.4)
-        sb.probe("win('Alpha').setMaximize(true, true); return 1")
-        sb.settle(0.5)
-        w = sb.window("Alpha")
-        check(w["maximized"] == 3 and w["tile"] is None, "precondition: KWin untiled it to maximize it: %s" % w)
-        a.close()
+    """Tiled, then maximized (KWin untiles it), then closed, with "back to the tile after a
+    maximize" off: it reopens maximized, not tiled, and unmaximizing gives back its geometry
+    from before it was tiled."""
+    with sandbox(outputs=1, script_config={"restoreMaximizedTile": "false"}) as sb:
+        tile_left_maximize_and_close(sb)
         sb.open_app("org.example.alpha", "Alpha")
         sb.settle(0.5)
         w = sb.window("Alpha")
@@ -537,6 +543,28 @@ def s_tiled_then_maximized():
         sb.probe("win('Alpha').setMaximize(false, false); return 1")
         sb.settle(0.6)
         check(rect(sb.window("Alpha")) == (300, 200, 1000, 650), "normal geometry: %s" % (rect(sb.window("Alpha")),))
+
+
+def s_maximized_from_tile_relaunch():
+    """Tiled, then maximized, then closed: it reopens maximized, and unmaximizing puts it back
+    into its tile; taken out of the tile, it gets back its geometry from before it was tiled."""
+    with sandbox(outputs=1) as sb:
+        tile_left_maximize_and_close(sb)
+        saved = sb.saved()["apps"]["org.example.alpha"]["w"][0]
+        check(saved.get("max") == 3 and saved.get("mt", {}).get("k") == "q" and saved["mt"].get("i") == 0,
+              "saved maximized with the tile behind it: %s" % saved)
+        sb.open_app("org.example.alpha", "Alpha")
+        sb.settle(0.5)
+        w = sb.window("Alpha")
+        check(w["tile"] is None and w["maximized"] == 3, "maximized: %s" % w)
+        sb.probe("win('Alpha').setMaximize(false, false); return 1")
+        sb.settle(0.6)
+        w = sb.window("Alpha")
+        check(w["tile"] and w["tile"]["quick"] and rect(w) == (0, 0, 960, 1080), "back in its left tile: %s" % w)
+        # Out of the tile without a drag: KWin's restore geometry is the floating one.
+        sb.probe("var x = win('Alpha'); x.tile.unmanage(x); return 1")
+        sb.settle(0.6)
+        check(rect(sb.window("Alpha")) == (300, 200, 1000, 650), "floating geometry: %s" % (rect(sb.window("Alpha")),))
 
 
 def s_logout_with_tiles():
@@ -1433,6 +1461,7 @@ SCENARIOS = [
     s_tiled_sent_to_other_monitor,
     s_quick_tiled_window_on_unplugged_monitor,
     s_tiled_then_maximized,
+    s_maximized_from_tile_relaunch,
     s_logout_with_tiles,
     s_tile_on_desktop_not_shown,
     s_desktops_are_independent,

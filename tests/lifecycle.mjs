@@ -48,9 +48,9 @@ const REQUIRED_FUNCTIONS = [
     'resolveOutput', 'monitorOf', 'sameMonitor', 'hasWindowOn', 'currentDesktopOn', 'workArea', 'outputUnderCursor', 'isOnScreen',
     'startSessionFor', 'startSession', 'extendSession', 'closeSession', 'joinSession', 'watchCaption', 'unwatchCaption',
     'onUserMoveResize', 'dialogSizeOf', 'framedOf', 'matchFor', 'tryAssign', 'assignSave', 'endSession',
-    'canPlace', 'fitLength', 'targetFor', 'rectEquals', 'dropRetries', 'setGeometry', 'notePlacement', 'applySave', 'applyMaximized', 'reapplyProvisional',
+    'canPlace', 'fitLength', 'targetFor', 'rectEquals', 'dropRetries', 'setGeometry', 'notePlacement', 'moveOntoOutput', 'applySave', 'applyMaximized', 'reapplyProvisional',
     'percentText', 'rootTileFor', 'isTileAt', 'findCustomTile', 'quickRootFor', 'planTile', 'startTile', 'quickTileWhenActive',
-    'restoreQuickSplit', 'cancelPendingTile',
+    'restoreQuickSplit', 'cancelPendingTile', 'maximizeAfterTile',
     'isX11Window', 'tileAreaOf', 'otherQuickTileHeld', 'maxTileUsable', 'onMaximizeAboutToChange', 'setMaxTileAside',
     'watchMaxTile', 'unwatchMaxTile', 'dropMaxTile', 'onMaxTileGeometryChanged', 'onMaximizedChanged', 'swapToTile',
     'swapRestoreTarget', 'retileAfterRestore', 'repairTileRestore', 'fallBackFromTile', 'startSwapBack', 'runSwapBacks',
@@ -279,8 +279,20 @@ function makeWindow(fields) {
             this._geometryWrites++
             if (this._ignoreGeometry) return
             // Wayland: the frame only changes once the app acknowledges the new size.
-            if (this._async) this._requested = { x: rect.x, y: rect.y, width: rect.width, height: rect.height }
-            else this._setFrame(rect)
+            if (this._async && (rect.width !== this._g.width || rect.height !== this._g.height)) {
+                this._requested = { x: rect.x, y: rect.y, width: rect.width, height: rect.height }
+            } else if (this._async) {
+                // A move at the window's size needs no acknowledgement
+                // (XdgSurfaceWindow::moveResizeInternal): KWin applies it at once, and the window is
+                // on the monitor under its centre from then on, reported after the frame
+                // (WaylandWindow::updateGeometry).
+                const old = this._output
+                this._output = fakeWorkspace.screenAt({ x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }) || old
+                this._setFrame(rect)
+                if (this._output !== old) this._emit('outputChanged')
+            } else {
+                this._setFrame(rect)
+            }
         },
         get frameGeometryChanged() { return this._signal('frameGeometryChanged') },
         get tileChanged() { return this._signal('tileChanged') },
@@ -1636,7 +1648,9 @@ test('on Wayland a window opening on another screen is quick-tiled once it reach
     w._async = true
     w._activate()
     rt.trackWindow(w)
-    assert.equal(w.tile, null, 'still on HDMI-A-1 until the frame arrives')
+    // It reaches DP-1 at once: moved there at its size first, which needs no acknowledgement.
+    assert.equal(w.output, outputs[0])
+    assert.equal(w.tile, quickRootOf(outputs[0]).tiles[1])
 
     w._commit(outputs[0])
     assert.equal(w.tile, quickRootOf(outputs[0]).tiles[1])
@@ -5446,4 +5460,319 @@ test('unload while a restore is under way: the window is not maximized again', (
     rt.shutdown()
     assert.equal(w._pendingMaximize, 0, 'still being restored')
     assert.equal(w._maximizeCalls, 4, 'the maximize, the swap and the restore only')
+})
+
+// ---- back to the tile across a relaunch ----
+
+// A window maximized from DP-1's left quick tile, closed.
+function closedMaximizedFromLeft(rt) {
+    const { w } = tiledLeft(rt)
+    w.setMaximize(true, true)
+    rt.flushLater()
+    w.emitClosed()
+}
+
+const MAXIMIZED_SAVE = { c: 'Doc', x: 300, y: 200, w: 1000, h: 650, o: { x: 300, y: 200, s: 'SER-1', n: 'DP-1' }, max: 3 }
+
+test('closed maximized from a tile: saved maximized, with the tile behind it', () => {
+    const rt = buildRuntime()
+    closedMaximizedFromLeft(rt)
+    const [s] = savedApp(rt, 'app').w
+    assert.equal(s.max, 3)
+    assert.deepEqual(s.mt, { k: 'q', i: 0, g: { x: 0, y: 0, w: 0.5, h: 1 } })
+    assert.deepEqual([s.x, s.y, s.w, s.h], [FREE.x, FREE.y, FREE.width, FREE.height], 'its floating geometry')
+    assert.equal(s.t, undefined, 'not saved as tiled')
+})
+
+test('reopened: tiled then maximized in one go, and restoring it goes back to the tile', () => {
+    const rt = buildRuntime()
+    closedMaximizedFromLeft(rt)
+    const left = quickRootOf(outputs[0]).tiles[0]
+    const w = reopen(rt, 'app', { active: true })
+    const entry = rt.trackedRef()[w.internalId]
+    assert.equal(w.tile, left, 'in its tile within the windowAdded call')
+    assert.deepEqual(w._restoreGeometry, FREE, 'KWin took the floating geometry as the window entered the tile')
+    assert.equal(w.maximizeMode, 0, 'maximized from a later event, not within the windowAdded call (KDE Snap Overlay)')
+    rt.flushLater()
+    assert.equal(w.maximizeMode, 3)
+    assert.equal(entry.maxTile && entry.maxTile.tile, left, 'maximized from its tile')
+    assert.deepEqual(w._maxRestore, left.absoluteGeometry, 'restore target: the tile')
+    w.setMaximize(false, false)
+    rt.flushLater()
+    assert.equal(w.tile, left, 'back in the tile')
+    w._dragOut(500, 300)
+    assert.deepEqual([w.width, w.height], [1000, 650], 'a drag out gives the floating size')
+})
+
+test('reopened from a custom tile: managed, then maximized from a later event', () => {
+    const rt = buildRuntime()
+    const layout = makeCustomRoot(outputs[0])
+    fakeWorkspace._customRoots.set(outputs[0], layout)
+    const tile = layout.tiles[1].tiles[0]
+    const w0 = makeWindow({ cls: 'app', caption: 'Doc', ...FREE })
+    rt.trackWindow(w0)
+    w0._tileTo(tile)
+    w0.setMaximize(true, true)
+    rt.flushLater()
+    w0.emitClosed()
+    assert.deepEqual(savedApp(rt, 'app').w[0].mt, { k: 'c', p: [1, 0], g: { x: 0.4, y: 0, w: 0.6, h: 0.5 } })
+
+    const w = reopen(rt, 'app')
+    assert.equal(w.tile, tile, 'managed at once, active or not')
+    assert.equal(tile._managed, 1)
+    assert.deepEqual(w._restoreGeometry, FREE)
+    assert.equal(w.maximizeMode, 0)
+    rt.flushLater()
+    assert.equal(w.maximizeMode, 3)
+    assert.deepEqual(w._maxRestore, tile.absoluteGeometry)
+    w.setMaximize(false, false)
+    rt.flushLater()
+    assert.equal(w.tile, tile)
+    assert.deepEqual(w._restoreGeometry, FREE)
+})
+
+test('reopened, quick tile pending activation: maximized right after the quick-tile action', () => {
+    const rt = buildRuntime()
+    closedMaximizedFromLeft(rt)
+    const left = quickRootOf(outputs[0]).tiles[0]
+    const other = makeWindow({ cls: 'other', caption: 'Other' })
+    other._activate()
+    const w = reopen(rt, 'app')
+    const entry = rt.trackedRef()[w.internalId]
+    rt.flushLater()
+    assert.equal(w.tile, null, 'waits for activation')
+    assert.equal(w.maximizeMode, 0, 'not maximized while it waits: into the tile first')
+    assert.deepEqual(frameOf(w), [300, 200, 1000, 650], 'waits at its floating geometry')
+
+    advanceClock(rt, 2000)
+    w._activate()
+    assert.equal(w.tile, left)
+    assert.deepEqual(w._restoreGeometry, FREE)
+    assert.equal(w.maximizeMode, 0, 'maximized from a later event')
+    rt.flushLater()
+    assert.equal(w.maximizeMode, 3)
+    assert.equal(entry.maxTile && entry.maxTile.tile, left)
+    assert.deepEqual(w._maxRestore, left.absoluteGeometry)
+})
+
+test('not active in time for its quick tile: maximized all the same, without the tile behind it', () => {
+    const rt = buildRuntime()
+    closedMaximizedFromLeft(rt)
+    const other = makeWindow({ cls: 'other', caption: 'Other' })
+    other._activate()
+    const w = reopen(rt, 'app')
+    const entry = rt.trackedRef()[w.internalId]
+    advanceClock(rt, Engine.RESTORE_TIMEOUT_MS + 1)
+    w._activate()
+    rt.flushLater()
+    assert.equal(w.tile, null)
+    assert.equal(w.maximizeMode, 3, 'maximized as it was saved')
+    assert.deepEqual(w._maxRestore, FREE, 'its floating geometry to return to')
+    assert.equal(entry.maxTile, null)
+})
+
+test('closed while waiting for its quick tile, to be maximized after it: saved as it was', () => {
+    const rt = buildRuntime()
+    closedMaximizedFromLeft(rt)
+    const other = makeWindow({ cls: 'other', caption: 'Other' })
+    other._activate()
+    const w = reopen(rt, 'app')
+    w.emitClosed()
+    const [s] = savedApp(rt, 'app').w
+    assert.equal(s.max, 3)
+    assert.deepEqual(s.mt, { k: 'q', i: 0, g: { x: 0, y: 0, w: 0.5, h: 1 } })
+    assert.deepEqual([s.x, s.y, s.w, s.h], [300, 200, 1000, 650])
+    assert.equal(s.t, undefined)
+})
+
+test('restoreTiles off: reopens maximized, restores floating', () => {
+    const rt = buildRuntime('{}', { restoreTiles: false })
+    closedMaximizedFromLeft(rt)
+    assert.ok(savedApp(rt, 'app').w[0].mt, 'still saved, so turning it back on works at once')
+    const left = quickRootOf(outputs[0]).tiles[0]
+    const w = reopen(rt, 'app', { active: true })
+    assert.equal(w.maximizeMode, 3, 'maximized at once, as before')
+    assert.equal(w.tile, null)
+    assert.deepEqual(w._maxRestore, FREE)
+    rt.flushLater()
+    w.setMaximize(false, false)
+    rt.flushLater()
+    assert.deepEqual(frameOf(w), [300, 200, 1000, 650])
+    assert.equal(w.tile, null)
+    assert.equal(left._managed, 0)
+})
+
+test('restoreMaximizedTile off: a save with the tile behind it reopens maximized, restores floating', () => {
+    const rt = buildRuntime(savedLayouts({ app: [{ ...MAXIMIZED_SAVE, mt: { k: 'q', i: 0 } }] }), { restoreMaximizedTile: false })
+    const w = reopen(rt, 'app', { active: true })
+    assert.equal(w.maximizeMode, 3, 'maximized at once, as before')
+    assert.equal(w.tile, null)
+    rt.flushLater()
+    w.setMaximize(false, false)
+    rt.flushLater()
+    assert.deepEqual(frameOf(w), [300, 200, 1000, 650])
+    assert.equal(w.tile, null)
+})
+
+test('older data (maximized, no mt): reopens maximized as before', () => {
+    const rt = buildRuntime(savedLayouts({ app: [MAXIMIZED_SAVE] }))
+    const w = reopen(rt, 'app', { active: true })
+    assert.equal(w.maximizeMode, 3, 'maximized at once')
+    assert.equal(w.tile, null)
+    assert.deepEqual(w._maxRestore, FREE)
+    assert.ok(rt.getLogs().some((l) => l.includes('maximized again, 1000x650 to return to')))
+    rt.flushLater()
+    w.setMaximize(false, false)
+    rt.flushLater()
+    assert.deepEqual(frameOf(w), [300, 200, 1000, 650])
+    assert.equal(w.tile, null)
+})
+
+test('tile not found on reopen: reopens maximized as today', () => {
+    const layout = makeCustomRoot(outputs[0])
+    const rt = buildRuntime(savedLayouts({ app: [{ ...MAXIMIZED_SAVE, mt: { k: 'c', p: [3], g: { x: 0.1, y: 0, w: 0.2, h: 1 } } }] }))
+    fakeWorkspace._customRoots.set(outputs[0], layout)
+    const w = reopen(rt, 'app', { active: true })
+    assert.equal(w.maximizeMode, 3, 'maximized at once')
+    assert.equal(w.tile, null)
+    assert.deepEqual(w._maxRestore, FREE)
+    assert.ok(rt.getLogs().some((l) => l.includes('not in the current layout')))
+    rt.flushLater()
+    w.setMaximize(false, false)
+    rt.flushLater()
+    assert.deepEqual(frameOf(w), [300, 200, 1000, 650])
+})
+
+test('an app asking to be maximized as it shows: put into its tile while not maximized, maximized after', () => {
+    const rt = buildRuntime()
+    const layout = makeCustomRoot(outputs[0])
+    fakeWorkspace._customRoots.set(outputs[0], layout)
+    const tile = layout.tiles[0]
+    const w0 = makeWindow({ cls: 'app', caption: 'Doc', ...FREE })
+    rt.trackWindow(w0)
+    w0._tileTo(tile)
+    w0.setMaximize(true, true)
+    rt.flushLater()
+    w0.emitClosed()
+
+    const w = makeWindow({ cls: 'app', caption: 'Doc', x: 40, y: 40, width: 640, height: 480 })
+    w._asyncMaximize = true
+    w._pendingMaximize = 3
+    const manage = tile.manage
+    const requested = []
+    tile.manage = (win) => { requested.push(win._pendingMaximize ?? win.maximizeMode); return manage(win) }
+    rt.trackWindow(w)
+    assert.deepEqual(requested, [0], 'not requested maximized as it is put into the tile (KDE Snap Overlay)')
+    assert.equal(w.tile, tile)
+    rt.flushLater()
+    w._confirmPending()
+    rt.flushLater()
+    assert.equal(w.maximizeMode, 3)
+    assert.deepEqual(w._maxRestore, tile.absoluteGeometry)
+})
+
+test('renamed to another app before its maximize: the old app\'s restore is undone, not maximized', () => {
+    const rt = buildRuntime()
+    // A class unlike the app key: the new app has no class layout to fall back to.
+    const w0 = makeWindow({ cls: 'example', df: 'app', caption: 'Doc', ...FREE })
+    rt.trackWindow(w0)
+    w0._tileTo(quickRootOf(outputs[0]).tiles[0])
+    w0.setMaximize(true, true)
+    rt.flushLater()
+    w0.emitClosed()
+    const w = makeWindow({ cls: 'example', df: 'app', caption: 'Doc', x: 40, y: 40, width: 960, height: 1080 })
+    w._activate()
+    rt.trackWindow(w)
+    assert.equal(w.tile, quickRootOf(outputs[0]).tiles[0])
+    renameTo(w, 'another', 'Doc')
+    rt.flushLater()
+    assert.equal(w.maximizeMode, 0)
+    assert.equal(w.tile, null)
+    assert.deepEqual(frameOf(w), [40, 40, 960, 1080], 'as KWin opened it')
+})
+
+test('renamed to another app after its maximize: the old app\'s restore is undone, not put back into its tile', () => {
+    const rt = buildRuntime()
+    const left = quickRootOf(outputs[0]).tiles[0]
+    const w0 = makeWindow({ cls: 'example', df: 'app', caption: 'Doc', ...FREE })
+    rt.trackWindow(w0)
+    w0._tileTo(left)
+    w0.setMaximize(true, true)
+    rt.flushLater()
+    w0.emitClosed()
+    const w = makeWindow({ cls: 'example', df: 'app', caption: 'Doc', x: 40, y: 40, width: 960, height: 1080 })
+    w._activate()
+    rt.trackWindow(w)
+    rt.flushLater()
+    assert.equal(w.maximizeMode, 3, 'precondition: maximized from its tile')
+    const managed = left._managed
+    renameTo(w, 'another', 'Doc')
+    rt.flushLater()
+    assert.equal(w.maximizeMode, 0)
+    assert.equal(w.tile, null, 'not put back into the old app\'s tile')
+    assert.equal(left._managed, managed)
+    assert.deepEqual(frameOf(w), [40, 40, 960, 1080], 'as KWin opened it')
+})
+
+test('reopened into a quick tile on another monitor: moved there at its size, tiled in the same call', () => {
+    const rt = buildRuntime()
+    const w0 = makeWindow({ cls: 'doc', caption: 'Doc', x: 2100, y: 200, width: 1000, height: 700, outputIndex: 1 })
+    rt.trackWindow(w0)
+    w0._tileTo(quickRootOf(outputs[1]).tiles[0])
+    w0.emitClosed()
+
+    const w = makeWindow({ cls: 'doc', caption: 'Doc', x: 40, y: 40, width: 640, height: 480 })
+    w._async = true
+    w._activate()
+    const frames = []
+    w.frameGeometryChanged.connect(() => frames.push(frameOf(w)))
+    rt.trackWindow(w)
+    assert.deepEqual(frames[0], [2000, 0, 640, 480], 'first moved onto HDMI-A-1 at its size')
+    assert.equal(w.output, outputs[1])
+    assert.equal(w.tile, quickRootOf(outputs[1]).tiles[0], 'tiled in the same call: no flush, no acknowledgement')
+    assert.deepEqual(w._restoreGeometry, { x: 2100, y: 200, width: 1000, height: 700 })
+    assert.equal(w._connected('activeChanged'), 0)
+})
+
+test('reopened into a quick tile on another monitor, not active: moved there at once, tiled once active', () => {
+    const rt = buildRuntime()
+    const w0 = makeWindow({ cls: 'doc', caption: 'Doc', x: 2100, y: 200, width: 1000, height: 700, outputIndex: 1 })
+    rt.trackWindow(w0)
+    w0._tileTo(quickRootOf(outputs[1]).tiles[0])
+    w0.emitClosed()
+    const other = makeWindow({ cls: 'other', caption: 'Other' })
+    other._activate()
+
+    const w = makeWindow({ cls: 'doc', caption: 'Doc', x: 40, y: 40, width: 640, height: 480 })
+    w._async = true
+    rt.trackWindow(w)
+    assert.equal(w.output, outputs[1], 'on HDMI-A-1 at once')
+    assert.equal(w.tile, null, 'waits for activation, as on its own monitor')
+    w._activate()
+    assert.equal(w.tile, quickRootOf(outputs[1]).tiles[0])
+    assert.deepEqual(w._restoreGeometry, { x: 2100, y: 200, width: 1000, height: 700 })
+})
+
+test('reopened maximized from a quick tile on another monitor: moved there, tiled, then maximized', () => {
+    const rt = buildRuntime()
+    const right = quickRootOf(outputs[1]).tiles[1]
+    const w0 = makeWindow({ cls: 'doc', caption: 'Doc', x: 2100, y: 100, width: 900, height: 600, outputIndex: 1 })
+    rt.trackWindow(w0)
+    w0._tileTo(right)
+    w0.setMaximize(true, true)
+    rt.flushLater()
+    w0.emitClosed()
+    assert.deepEqual(savedApp(rt, 'doc').w[0].mt, { k: 'q', i: 1, g: { x: 0.5, y: 0, w: 0.5, h: 1 } })
+
+    const w = makeWindow({ cls: 'doc', caption: 'Doc', x: 40, y: 40, width: 640, height: 480 })
+    w._async = true
+    w._activate()
+    rt.trackWindow(w)
+    assert.equal(w.tile, right, 'tiled in the same call')
+    assert.deepEqual(w._restoreGeometry, { x: 2100, y: 100, width: 900, height: 600 })
+    rt.flushLater()
+    w._commit()
+    assert.equal(w.maximizeMode, 3)
+    assert.equal(w.output, outputs[1])
+    assert.deepEqual(w._maxRestore, right.absoluteGeometry)
 })

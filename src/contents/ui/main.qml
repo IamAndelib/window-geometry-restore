@@ -621,6 +621,9 @@ Item {
             var before = from.before
             // The app opened it maximized, or KWin tiled it: the restore didn't touch it.
             if (before.maximized || before.tile) return
+            // Maximized from the tile the old app's save put it in: not back into it on the
+            // un-maximize below.
+            dropMaxTile(entry)
             if (w.tile) {
                 if (typeof w.tile.unmanage === 'function') w.tile.unmanage(w)
                 else w.tile = null
@@ -885,6 +888,14 @@ Item {
                 }
                 fields = copyGeometry(/** @type {Geometry} */ (onCurrentMonitor(entry.free, w)))
                 fields.maximized = w.maximizeMode
+                // Maximized from a tile: the tile too, to go back into it after a relaunch.
+                if (entry.maxTile) fields.maxTile = entry.maxTile.ref
+            } else if (entry.pendingTile && entry.pendingTile.maximize && entry.free) {
+                // Reopened maximized from a quick tile, closed before it got focus to go into the
+                // tile: saved as it was.
+                fields = copyGeometry(entry.free)
+                fields.maximized = entry.pendingTile.maximize
+                fields.maxTile = waitingQuickTile(entry)
             } else {
                 fields = geometryOf(w.output, w.x, w.y, w.width, w.height)
             }
@@ -897,7 +908,7 @@ Item {
             // before scripts hear of it, and resets the quick-tile split if no quick tile is used.
             var current = away ? null : describeTile(w.tile)
             if (w.tile && !current && !away) dbg(entry.label + ': closed in a tile that could not be identified')
-            var tile = entry.tile || current || waitingQuickTile(entry) || (home && home.tile) || null
+            var tile = fields.maxTile ? null : entry.tile || current || waitingQuickTile(entry) || (home && home.tile) || null
             fields.tile = tile
             fields.free = tile ? (home ? (home.tile ? home.free : entry.free) : onCurrentMonitor(entry.free, w)) : null
             if (tile) {
@@ -1618,6 +1629,25 @@ Item {
         entry.placedFrom = target.provisional ? null : save
     }
 
+    // Moves a window onto another monitor at the size it has, near `rect` (on that monitor). KWin
+    // applies a move at once on Wayland, and has the window on that monitor from then on
+    // (WaylandWindow::updateGeometry); a new size waits for the app's acknowledgement, and the
+    // monitor with it. Not if the window, at its size, can't have its centre on that monitor.
+    /**
+     * @param {KWindow} w
+     * @param {KOutput} output
+     * @param {PixelRect} rect
+     */
+    function moveOntoOutput(w, output, rect) {
+        var g = output.geometry
+        var width = Math.round(w.width)
+        var height = Math.round(w.height)
+        var x = Math.max(g.x, Math.min(rect.x, g.x + g.width - width))
+        var y = Math.max(g.y, Math.min(rect.y, g.y + g.height - height))
+        if (x + width / 2 >= g.x + g.width || y + height / 2 >= g.y + g.height) return
+        setGeometry(w, { x: x, y: y, w: width, h: height })
+    }
+
     // Returns true when the window was moved. A provisional placement may be redone
     // until `until` if the saved screen shows up (see reapplyProvisional).
     // A tiled save first goes to its pre-tile geometry and is then tiled, so KWin keeps that
@@ -1631,20 +1661,40 @@ Item {
      */
     function applySave(entry, save, until) {
         var w = entry.w
-        if (save.maximized && w.maximizable) return applyMaximized(entry, save, until)
+        /** @type {Tiling | null} */
+        var behind = null
+        /** @type {Target | null} */
+        var floating = null
+        if (save.maximized && w.maximizable) {
+            // Maximized from a tile: put back into the tile at its floating geometry, then
+            // maximized from it (startTile), so that a restore goes back into the tile. Not a window
+            // already maximized or tiled (canPlace): put into a tile, it would leave the maximize.
+            if (save.maxTile && restoreTiles && restoreMaximizedTile && w.resizeable && !w.maximizeMode && canPlace(w)) {
+                floating = targetFor(w, save)
+                behind = floating && !floating.provisional ? planTile(entry, save, true) : null
+            }
+            if (!behind) return applyMaximized(entry, save, until)
+            behind.maximize = save.maximized
+        }
         if (!canPlace(w)) return false
-        var tiling = restoreTiles && save.tile && w.resizeable ? planTile(entry, save) : null
-        var free = tiling && save.free ? targetFor(w, save.free) : null
+        var tiling = behind || (restoreTiles && save.tile && w.resizeable ? planTile(entry, save, false) : null)
+        var free = behind ? floating : tiling && save.free ? targetFor(w, save.free) : null
         // The pre-tile geometry was on a screen that is missing: start from the tile rect.
         if (free && free.provisional) free = null
         // A quick tile waiting for the window to become active: the window waits at the tile's
         // rect, so it doesn't show at its floating geometry first (see quickTileWhenActive).
+        // One to be maximized from waits at its floating geometry, the save's own.
         var target = free && tiling && tiling.tile ? free : targetFor(w, save)
         if (!target) return false
         notePlacement(entry, save, target, until)
         // Not maximized here: a maximize the app asked for that KWin hasn't confirmed would keep the
         // geometry written (see applyMaximized). One KWin confirmed one way only stays.
         if (!w.maximizeMode) w.setMaximize(false, false)
+        // A quick tile on another monitor: the window goes there at its size first, so that it is
+        // on that monitor at once, and the quick tile below runs in this call as on its own
+        // monitor, not once the app acknowledged its new size (KDE Snap Overlay takes a tile
+        // after windowAdded for the user's).
+        if (tiling && !tiling.tile && tiling.output !== w.output) moveOntoOutput(w, tiling.output, target.rect)
         var moved = !rectEquals(w, target.rect)
         if (moved) {
             setGeometry(w, target.rect)
@@ -1793,20 +1843,22 @@ Item {
     }
 
     // { tile, rel? } to manage now, { quick, rel, output } to quick-tile once the window is active,
-    // or null when the saved tile cannot be found.
+    // or null when the saved tile cannot be found. `maximized`: the tile a window saved maximized
+    // was maximized from (save.maxTile), not save.tile.
     /**
      * @param {Entry} entry
      * @param {Save} save
+     * @param {boolean} maximized
      * @returns {Tiling | null}
      */
-    function planTile(entry, save) {
+    function planTile(entry, save, maximized) {
         try {
             var output = save.output ? resolveOutput(save.output) : entry.w.output
             if (!output) return null
             // Tile layouts are per desktop; a window on all desktops is tiled on the one its monitor shows.
             var desktops = entry.w.desktops || []
             var desktop = desktops.length === 1 ? desktops[0] : currentDesktopOn(output)
-            var saved = save.tile
+            var saved = maximized ? save.maxTile : save.tile
             if (!saved) return null
             if (saved.kind === 'quick') {
                 var root = quickRootFor(entry.w, output, desktop)
@@ -1814,7 +1866,8 @@ Item {
                 return quick ? { tile: quick, rel: saved.rel } : { quick: saved.index, rel: saved.rel, output: output }
             }
             var tile = findCustomTile(rootTileFor(output, desktop), saved)
-            if (!tile) log(entry.label + ': saved tile is not in the current layout, restoring plain geometry')
+            if (!tile) log(entry.label + (maximized ? ': the tile it was maximized from is not in the current layout, maximizing it as it was'
+                : ': saved tile is not in the current layout, restoring plain geometry'))
             return tile ? { tile: tile } : null
         } catch (e) {
             log(entry.label + ': looking up the saved tile failed: ' + e)
@@ -1822,6 +1875,7 @@ Item {
         }
     }
 
+    // `tiling.maximize`: maximized again once in the tile (maximizeAfterTile), tiled or not.
     /**
      * @param {Entry} entry
      * @param {Tiling} tiling
@@ -1831,9 +1885,12 @@ Item {
         if (!tiling.tile) {
             cancelPendingTile(entry)
             /** @type {PendingTile} */
-            var pending = { index: tiling.quick, rel: tiling.rel, output: tiling.output, free: tiling.free || null, until: until, handler: null }
+            var pending = { index: tiling.quick, rel: tiling.rel, output: tiling.output, free: tiling.free || null, maximize: tiling.maximize || 0, until: until, handler: null }
             pending.handler = connectSignal(entry.w, 'activeChanged', function () { quickTileWhenActive(entry.id) })
-            if (!pending.handler) return
+            if (!pending.handler) {
+                if (tiling.maximize) maximizeAfterTile(entry, tiling.maximize)
+                return
+            }
             entry.pendingTile = pending
             if (!entry.w.active) dbg(entry.label + ': waiting for the window to become active to quick-tile it')
             quickTileWhenActive(entry.id)
@@ -1851,6 +1908,8 @@ Item {
             restoreQuickSplit(entry, tiling.rel)
         } catch (e) {
             log(entry.label + ': tiling the window failed: ' + e)
+        } finally {
+            if (tiling.maximize) maximizeAfterTile(entry, tiling.maximize)
         }
     }
 
@@ -1868,6 +1927,9 @@ Item {
         if (Date.now() > pending.until || !canPlace(w)) {
             cancelPendingTile(entry)
             dbg(entry.label + ': not quick-tiling the window, it was not active on its screen in time')
+            // Saved maximized: maximized all the same, as it was, without the tile behind it. Not
+            // one the user, the app or KWin took meanwhile (canPlace).
+            if (pending.maximize && canPlace(w)) maximizeAfterTile(entry, pending.maximize)
             return
         }
         if (!w.active || Workspace.activeWindow !== w || w.output !== pending.output) return
@@ -1882,6 +1944,8 @@ Item {
             restoreQuickSplit(entry, pending.rel)
         } catch (e) {
             log(entry.label + ': quick-tiling the window failed: ' + e)
+        } finally {
+            if (pending.maximize) maximizeAfterTile(entry, pending.maximize)
         }
     }
 
@@ -1918,6 +1982,34 @@ Item {
         if (!entry.pendingTile) return
         disconnectSignal(entry.w, 'activeChanged', entry.pendingTile.handler)
         entry.pendingTile = null
+    }
+
+    // A window saved maximized from a tile, just put back into it (startTile, quickTileWhenActive):
+    // maximized again from the tile as the user's maximize would be, so that it goes back into
+    // the tile on restore (onMaximizeAboutToChange notes the tile). From a later event, not in
+    // this call: KDE Snap Overlay connects to a new window in windowAdded too, maybe after this
+    // script, and must see the window in its tile before it leaves it. Not if the restore was
+    // undone meanwhile (renamed to another app: placedFrom), or the user or the app took the window.
+    /**
+     * @param {Entry} entry
+     * @param {number} mode
+     */
+    function maximizeAfterTile(entry, mode) {
+        var id = entry.id
+        var from = entry.placedFrom
+        Qt.callLater(function () {
+            var now = tracked[id]
+            if (!now || !from || now.placedFrom !== from) return
+            var w = now.w
+            if (w.fullScreen || w.move || w.resize || now.requestedMode) return
+            try {
+                var tiled = !!w.tile
+                w.setMaximize(!!(mode & 1), !!(mode & 2))
+                log(now.label + (tiled ? ': maximized again from its tile, back into it on restore' : ': maximized again'))
+            } catch (e) {
+                log(now.label + ': maximizing the window failed: ' + e)
+            }
+        })
     }
 
     // ---- back to the tile after a maximize --------------------------------------------------
