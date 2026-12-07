@@ -136,8 +136,11 @@ on, and how to test a change before it reaches anyone's desktop.
     its floating geometry for a quick tile), then maximized from a `Qt.callLater` scheduled
     right after the tile step (`maximizeAfterTile`), so that the maximize notes the tile as a
     user's does. Not in the same call: KDE Snap Overlay connects to a new window in
-    `windowAdded` too, maybe after this script, and has to see the window in its tile. A window
-    that doesn't get focus in time for its quick tile is maximized all the same, without it.
+    `windowAdded` too, maybe after this script, and has to see the window in its tile. A quick
+    tile given up (no focus by the deadline, which the timer watches; the window sent to another
+    desktop or app, or taken by KWin or the app) gets today's maximize instead (`applyMaximized`,
+    `dropPendingTile`); a window the user moves meanwhile stays where they drop it, as a drag out
+    of the maximize would leave it.
 - **While a window is open:**
   - its last tile and last floating geometry are recorded from KWin's signals;
   - its geometry on its own monitor (`home`) is kept while that monitor is unplugged.

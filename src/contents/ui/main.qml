@@ -477,6 +477,8 @@ Item {
         var label = entry.label
         // Sent elsewhere by the user: not as the script left it (Engine.keepsPlacement).
         entry.opened = null
+        // Waiting to be tiled and maximized: maximized, as it would have been without the tile.
+        dropPendingTile(entry)
         if (leaveGroup(entry)) {
             entry.assigned = true
             log(label + ': window moved to another desktop before its restore, not restoring it')
@@ -558,6 +560,8 @@ Item {
             from.session.taken[from.index] = false
             from.session.remaining++
         }
+        // Waiting to be tiled and maximized, and the restore stays: maximized, as it would have been.
+        if (!(fresh && from)) dropPendingTile(entry)
         var waiting = leaveGroup(entry)
         if (fresh && from) undoRestore(entry, from)
         entry.cls = cls
@@ -1892,6 +1896,8 @@ Item {
                 return
             }
             entry.pendingTile = pending
+            // A window saved maximized is maximized at the deadline at the latest (sweepPendingTiles).
+            if (pending.maximize) ensureTick()
             if (!entry.w.active) dbg(entry.label + ': waiting for the window to become active to quick-tile it')
             quickTileWhenActive(entry.id)
             return
@@ -1925,11 +1931,8 @@ Item {
         if (!pending) return
         var w = entry.w
         if (Date.now() > pending.until || !canPlace(w)) {
-            cancelPendingTile(entry)
             dbg(entry.label + ': not quick-tiling the window, it was not active on its screen in time')
-            // Saved maximized: maximized all the same, as it was, without the tile behind it. Not
-            // one the user, the app or KWin took meanwhile (canPlace).
-            if (pending.maximize && canPlace(w)) maximizeAfterTile(entry, pending.maximize)
+            dropPendingTile(entry)
             return
         }
         if (!w.active || Workspace.activeWindow !== w || w.output !== pending.output) return
@@ -1982,6 +1985,27 @@ Item {
         if (!entry.pendingTile) return
         disconnectSignal(entry.w, 'activeChanged', entry.pendingTile.handler)
         entry.pendingTile = null
+    }
+
+    // A quick tile waiting for focus, given up: its time ran out, KWin or the app took the window
+    // (canPlace), or the window went to another desktop or app. One saved maximized is maximized
+    // now, as it would have been without the tile behind it (applyMaximized, which leaves a window
+    // tiled, full screen, or moved or resized by the user): never left floating. Nothing acts on
+    // the given-up tile afterwards. Not a window whose restore was undone (placedFrom): a rename
+    // right after opening.
+    /**
+     * @param {Entry} entry
+     */
+    function dropPendingTile(entry) {
+        var pending = entry.pendingTile
+        cancelPendingTile(entry)
+        var save = entry.placedFrom
+        if (!pending || !pending.maximize || !save) return
+        try {
+            applyMaximized(entry, save, pending.until)
+        } catch (e) {
+            log(entry.label + ': maximizing the window failed: ' + e)
+        }
     }
 
     // A window saved maximized from a tile, just put back into it (startTile, quickTileWhenActive):
@@ -2574,6 +2598,21 @@ Item {
         }
     }
 
+    // A window saved maximized that waits for focus to go into its quick tile, past its time: no
+    // event may come to give it up (quickTileWhenActive), so the timer does.
+    /**
+     * @param {number} now
+     */
+    function sweepPendingTiles(now) {
+        for (var id in tracked) {
+            var entry = tracked[id]
+            var pending = entry.pendingTile
+            if (!pending || !pending.maximize || now <= pending.until) continue
+            dbg(entry.label + ': not quick-tiling the window, it was not active on its screen in time')
+            dropPendingTile(entry)
+        }
+    }
+
     /**
      * @returns {boolean}
      */
@@ -2581,6 +2620,8 @@ Item {
         if (retries.length > 0) return false
         for (var id in tracked) {
             if (tracked[id].prediction) return false
+            var pending = tracked[id].pendingTile
+            if (pending && pending.maximize) return false
         }
         for (var key in live) {
             if (live[key].session) return false
@@ -2597,6 +2638,7 @@ Item {
         sweepRetries(now)
         sweepSessions(now)
         sweepPredictions(now)
+        sweepPendingTiles(now)
         if (isIdle()) tickTimer.stop()
     }
 

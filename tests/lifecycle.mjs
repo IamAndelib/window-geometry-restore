@@ -50,12 +50,12 @@ const REQUIRED_FUNCTIONS = [
     'onUserMoveResize', 'dialogSizeOf', 'framedOf', 'matchFor', 'tryAssign', 'assignSave', 'endSession',
     'canPlace', 'fitLength', 'targetFor', 'rectEquals', 'dropRetries', 'setGeometry', 'notePlacement', 'moveOntoOutput', 'applySave', 'applyMaximized', 'reapplyProvisional',
     'percentText', 'rootTileFor', 'isTileAt', 'findCustomTile', 'quickRootFor', 'planTile', 'startTile', 'quickTileWhenActive',
-    'restoreQuickSplit', 'cancelPendingTile', 'maximizeAfterTile',
+    'restoreQuickSplit', 'cancelPendingTile', 'dropPendingTile', 'maximizeAfterTile',
     'isX11Window', 'tileAreaOf', 'otherQuickTileHeld', 'maxTileUsable', 'onMaximizeAboutToChange', 'setMaxTileAside',
     'watchMaxTile', 'unwatchMaxTile', 'dropMaxTile', 'onMaxTileGeometryChanged', 'onMaximizedChanged', 'swapToTile',
     'swapRestoreTarget', 'retileAfterRestore', 'repairTileRestore', 'fallBackFromTile', 'startSwapBack', 'runSwapBacks',
     'onMoveResizeFinished', 'releaseMaxTile', 'releaseMaxTiles',
-    'sweepRetries', 'sweepSessions', 'sweepPredictions', 'isIdle', 'ensureTick', 'onTick',
+    'sweepRetries', 'sweepSessions', 'sweepPredictions', 'sweepPendingTiles', 'isIdle', 'ensureTick', 'onTick',
     'handleAdded', 'handleRemoved', 'startup', 'shutdown'
 ]
 assert.deepEqual(Object.keys(extracted), REQUIRED_FUNCTIONS, 'harness drift: main.qml functions changed')
@@ -5569,6 +5569,106 @@ test('not active in time for its quick tile: maximized all the same, without the
     assert.equal(w.maximizeMode, 3, 'maximized as it was saved')
     assert.deepEqual(w._maxRestore, FREE, 'its floating geometry to return to')
     assert.equal(entry.maxTile, null)
+})
+
+// Reopened maximized over DP-1's left quick tile while another window has focus: it waits for activation.
+function reopenedWaiting(rt) {
+    closedMaximizedFromLeft(rt)
+    const other = makeWindow({ cls: 'other', caption: 'Other' })
+    other._activate()
+    const w = reopen(rt, 'app')
+    assert.equal(w.tile, null, 'precondition: waits for activation')
+    assert.equal(w.maximizeMode, 0, 'precondition: not maximized while it waits')
+    return { w, entry: rt.trackedRef()[w.internalId], left: quickRootOf(outputs[0]).tiles[0] }
+}
+
+test('reopened maximized over a quick tile, never activated in time: maximized as before, at the deadline', () => {
+    const rt = buildRuntime()
+    const { w, entry, left } = reopenedWaiting(rt)
+    rt.tick()
+    assert.ok(rt.tickRef().running, 'the timer keeps running for the deadline')
+    advanceClock(rt, Engine.RESTORE_TIMEOUT_MS + 1)
+    rt.tick()
+    assert.equal(w.maximizeMode, 3, 'maximized as it was saved')
+    assert.deepEqual(w._maxRestore, FREE, 'its floating geometry to return to')
+    assert.equal(entry.maxTile, null, 'no tile noted')
+    assert.equal(entry.pendingTile, null)
+    assert.equal(rt.tickRef().running, false, 'the timer stops once nothing waits')
+    const calls = w._maximizeCalls
+    w._activate()
+    w._setFrame({ x: 10, y: 10, width: 1920, height: 1080 })
+    rt.flushLater()
+    assert.equal(w.tile, null, 'a later activation does nothing')
+    assert.equal(left._managed, 0)
+    assert.equal(w._maximizeCalls, calls, 'no further maximize')
+})
+
+test('reopened maximized over a quick tile, moved by the user before activation: floating where dropped, as a drag out of today\'s maximize', () => {
+    // Today the window would be maximized at once, and the user's drag would take it out of the
+    // maximize at its floating size: floating, where the user drops it. So here too.
+    const rt = buildRuntime()
+    const { w, entry } = reopenedWaiting(rt)
+    w.move = true
+    w.emitMoveResizeStarted()
+    w._setFrame({ x: 500, y: 300, width: 1000, height: 650 })
+    w.move = false
+    w.emitMoveResizeFinished()
+    rt.flushLater()
+    assert.equal(entry.pendingTile, null)
+    advanceClock(rt, Engine.RESTORE_TIMEOUT_MS + 1)
+    rt.tick()
+    w._activate()
+    rt.flushLater()
+    assert.equal(w.maximizeMode, 0)
+    assert.equal(w.tile, null)
+    assert.deepEqual(frameOf(w), [500, 300, 1000, 650])
+})
+
+test('reopened maximized over a quick tile, sent to another desktop before activation: maximized as before', () => {
+    const rt = buildRuntime()
+    const { w, entry } = reopenedWaiting(rt)
+    w._moveToDesktop(2)
+    assert.equal(w.maximizeMode, 3, 'maximized there and then, as it would have stayed')
+    assert.deepEqual(w._maxRestore, FREE)
+    assert.equal(entry.pendingTile, null)
+    w._activate()
+    rt.flushLater()
+    assert.equal(w.tile, null)
+})
+
+test('reopened maximized over a quick tile, renamed after its restore window: maximized as before', () => {
+    const rt = buildRuntime()
+    closedMaximizedFromLeft(rt)
+    const other = makeWindow({ cls: 'other', caption: 'Other' })
+    other._activate()
+    const w = makeWindow({ cls: 'example', df: 'app', caption: 'Doc', x: 40, y: 40, width: 960, height: 1080 })
+    rt.trackWindow(w)
+    assert.equal(w.maximizeMode, 0, 'precondition: waits for activation')
+    // Open for the restore window (no longer fresh: the restore isn't undone, the window only
+    // changes app), its quick tile not yet given up.
+    advanceClock(rt, Engine.RESTORE_TIMEOUT_MS)
+    renameTo(w, 'another', 'Another')
+    assert.equal(w.maximizeMode, 3, 'maximized, as the restore left it')
+    assert.deepEqual(w._maxRestore, FREE)
+})
+
+test('reopened maximized over a quick tile, renamed right after opening while waiting: undone, not maximized', () => {
+    const rt = buildRuntime()
+    closedMaximizedFromLeft(rt)
+    const other = makeWindow({ cls: 'other', caption: 'Other' })
+    other._activate()
+    const w = makeWindow({ cls: 'example', df: 'app', caption: 'Doc', x: 40, y: 40, width: 960, height: 1080 })
+    rt.trackWindow(w)
+    assert.equal(w.maximizeMode, 0, 'precondition: waits for activation')
+    renameTo(w, 'another', 'Another')
+    advanceClock(rt, Engine.RESTORE_TIMEOUT_MS + 1)
+    rt.tick()
+    w._activate()
+    rt.flushLater()
+    assert.equal(w.maximizeMode, 0)
+    assert.equal(w._maximizeCalls, 0)
+    assert.equal(w.tile, null)
+    assert.deepEqual(frameOf(w), [40, 40, 960, 1080], 'as KWin opened it')
 })
 
 test('closed while waiting for its quick tile, to be maximized after it: saved as it was', () => {
