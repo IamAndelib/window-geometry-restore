@@ -131,9 +131,17 @@ Also on X11:
   geometry must not be taken from frame changes while a maximize from a tile is under way: the
   throwaway script did that at first, and dragging out of the tile then kept the tile size.
 
-**Approach A's "one configure" holds for Wayland windows only.** Choosing what X11 windows get is
-the user's call; the options include leaving them to KWin's behaviour (no swap), or accepting the
-flash for them.
+**Approach A's "one configure" holds for Wayland windows only.**
+
+**Decided (user, 2026-12-08): X11 windows go back to the tile, with a flash.**
+- **No swap.** An X11 window gets no swap while maximized, and no swap-back on a drag; a drag
+  down is KWin's, at the floating size.
+- **On restore, the same re-tile as a Wayland window:** `Qt.callLater` from
+  `maximizedAboutToChange(0)`, with the floating geometry written first.
+- **The cost:** one frame at the floating size on a double-click or button restore. The shortcut
+  restore was clean in the test bed.
+- **Telling them apart:** the script tells X11 windows from Wayland windows by a scriptable KWin
+  property, found in KWin's source. A window it can't classify is taken for Wayland.
 
 **3b. Fast drag down and Meta+drag: passes, with a 0 ms timer.**
 - A fast drag (press, then one pointer jump of 300×400 px) and a Meta+drag (the jump right after
