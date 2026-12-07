@@ -40,12 +40,20 @@ PKG_ID = "windowgeometryrestore"
 STORE_KEY = "windowgeometryrestore_windows"
 QDBUS = shutil.which("qdbus-qt6") or shutil.which("qdbus6") or "/usr/lib64/qt6/bin/qdbus"
 BTN_LEFT = 0x110
+BTN_RIGHT = 0x111
 KEY_LEFTMETA = 125
 LOG_PREFIX = "WindowGeometryRestore: "
 
 
 class SandboxError(RuntimeError):
     pass
+
+
+def titlebar(w):
+    """A point on a window's title bar, from KWin's view of it (Sandbox.window): the middle of
+    the bar, 12 px down."""
+    g = w["geo"]
+    return (g["x"] + g["w"] / 2, g["y"] + 12)
 
 
 def _build(out_dir):
@@ -511,11 +519,9 @@ class Sandbox:
                 for m in re.finditer(r"^RESIZE (\d+) (\d+)$", text, re.M)]
 
     def double_click_titlebar(self, title):
-        """Double-click a window's title bar (KWin's default: maximize or restore). The point
-        is the one scenarios.titlebar() gives."""
-        g = self.window(title)["geo"]
+        """Double-click a window's title bar (KWin's default: maximize or restore), at titlebar()."""
         p = self.pointer
-        p.move(g["x"] + g["w"] / 2, g["y"] + 12)
+        p.move(*titlebar(self.window(title)))
         time.sleep(0.1)
         for _ in range(2):
             p.button(True)
@@ -549,6 +555,26 @@ class Sandbox:
         p.move(*end)
         time.sleep(0.2)
         p.button(False)
+        time.sleep(0.05)
+        p.key(False, KEY_LEFTMETA)
+        time.sleep(0.5)
+
+    def meta_resize(self, start, end, steps=15, step_ms=16):
+        """Hold Meta, press the right button at `start`, glide to `end`, release: KWin's resize
+        from anywhere in the window (Meta + right button), by the corner or side of the window's
+        third that `start` is in."""
+        p = self.pointer
+        p.move(*start)
+        time.sleep(0.05)
+        p.key(True, KEY_LEFTMETA)
+        time.sleep(0.05)
+        p.button(True, BTN_RIGHT)
+        time.sleep(0.05)
+        for i in range(1, steps + 1):
+            p.move(start[0] + (end[0] - start[0]) * i / steps, start[1] + (end[1] - start[1]) * i / steps)
+            time.sleep(step_ms / 1000)
+        time.sleep(0.2)
+        p.button(False, BTN_RIGHT)
         time.sleep(0.05)
         p.key(False, KEY_LEFTMETA)
         time.sleep(0.5)
