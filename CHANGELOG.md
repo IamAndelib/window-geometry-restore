@@ -2,6 +2,20 @@
 
 Notable changes to Window Geometry Restore. Each release's GitHub notes are published from its section here.
 
+## [Unreleased]
+
+**Changes**
+- **A window maximized from a tile goes back into that tile when you restore it.** A quick tile or a custom Meta+T tile: KWin drops the tile at a maximize and restores the window floating ([KDE bug 494229](https://bugs.kde.org/show_bug.cgi?id=494229)). Now a restore by title-bar double-click, the maximize button, a shortcut or the app's own button puts it back into the tile, with no frame at its floating size on the way. Dragging it out of the tile afterwards gives its floating size, and so does dragging it down off the top while it is maximized.
+- **It works across a relaunch.** An app closed maximized over a tile reopens maximized, and restoring it puts it in the tile (this also needs *Restore tiled windows into their tile*).
+- **New setting: Restoring a maximized window puts it back into its tile** (on by default). Off, KWin restores the window floating.
+- Limits: apps running through XWayland go back into the tile too, but may show one frame at the old size on a double-click or button restore. If the tile is gone, or the window was moved to another monitor or desktop while maximized, it restores floating. A resize out of the maximize is yours, with no re-tile.
+- Works with KDE Snap Overlay: going back into the tile is no snap there (its 2.1 release, or its `fix/restore-not-a-snap` build, is needed to avoid a stray Snap Assist).
+
+**Under the hood**
+- While a window is maximized from a tile, KWin's restore geometry is made the tile's area (the swap), so that a restore lands on the tile and the app gets one configure. The re-tile runs from `Qt.callLater` after `maximizedAboutToChange(0)`, before the app confirms, with the floating geometry written just before `manage`. A drag swaps the floating geometry back from a zero-length `Timer` started at `interactiveMoveResizeStarted`. X11 windows get no swap, only the re-tile. Nothing calls into KWin from inside `maximizedAboutToChange`.
+- Runtime: `tracked` entries gain `maxTile`. Saved data: a save may carry `mt`, the tile behind a maximize (optional; older versions ignore it and restore the window maximized, as before). A relaunch tiles the window, then maximizes it from a `Qt.callLater` (`maximizeAfterTile`); a quick tile waits for focus for at most `MAXIMIZE_TILE_WAIT_MS`.
+- New real-KWin scenarios assert the sizes the app took (the test window's `log-resizes`), not only the final geometry: double-click and shortcut restores, a drag down, a drag out afterwards, a custom tile, a relaunch. Checked in KWin 6.4 to 6.8 sources.
+
 ## [1.4.7] - 2026-11-29
 
 **Changes**

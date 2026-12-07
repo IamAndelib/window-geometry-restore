@@ -53,6 +53,7 @@ When upgrading, log out and back in afterwards — KWin keeps running the old ve
   - **Maximized windows come back maximized,** and dragging them out (or the maximize button) gives back the size they had before. That also works for apps that reopen maximized, or at their maximized size, by themselves: KWin gets the normal size from the script.
   - **Monitors.** While a monitor is unplugged, KWin moves its windows to another one and back when it returns. The script keeps their place on their own monitor in the meantime. If the remembered monitor is missing when an app opens, its windows land on the screen under your cursor and move to their monitor if it shows up within a few seconds, for example a monitor that wakes late after login.
   - **Windows already placed** stay as they are: windows that open maximized, tiled or fullscreen, and windows already open when the script starts. Restores are fitted to the window's own monitor (one that got smaller since, a panel moved to the top), so nothing lands off-screen or on the wrong monitor.
+  - **Back to the tile after a maximize.** A window you maximized from a tile (a quick tile or a custom Meta+T tile) goes back into that tile when you restore it (title-bar double-click, the maximize button, a shortcut, the app's own button), with no frame at its old floating size on the way. Dragging it out of the tile afterwards gives back its floating size, and so does dragging it down off the top while it is maximized. It works across a relaunch too: an app closed maximized over a tile reopens maximized, and restoring it puts it in the tile (that also needs *Restore tiled windows into their tile*). KWin itself drops the tile at a maximize and restores floating ([KDE bug 494229](https://bugs.kde.org/show_bug.cgi?id=494229)); the script works around that. Limits: apps running through XWayland go back into the tile too, but may show one frame at the old size on a double-click or button restore; if the tile is gone, or the window was moved to another monitor or desktop while maximized, it restores floating as KWin does; and resizing the window out of its maximize is yours, with no re-tile. It works with KDE Snap Overlay (its 2.1 release): going back into the tile is no snap there.
   - **Through KWin.** Tiles and maximizing are restored with KWin's own calls; focus, stacking and desktops stay KWin's.
 - **Reliable storage.**
   - Layouts are written to disk the moment a window closes, so a crash or power loss still restores the last layout.
@@ -71,12 +72,13 @@ Layouts saved by 1.3 had no desktop: each app restores from them on every deskto
 
 ## Configuration
 
-Four settings (⚙ next to the script in KWin Scripts):
+Five settings (⚙ next to the script in KWin Scripts):
 
 | Setting | Default | Purpose |
 |---|---|---|
 | Excluded applications | a short safe list | Apps to never remember, by window class or desktop file name; one per line, `*` acts as a wildcard |
 | Restore tiled windows into their tile | on | Off: tiled windows reopen floating at the tile's position and size |
+| Restoring a maximized window puts it back into its tile | on | Off: a window maximized from a tile restores floating, as in KWin |
 | Remember windows separately on each virtual desktop | off | On: each desktop keeps its own layout of an app's windows (a desktop without one borrows the latest) |
 | Verbose debug logging | off | Per-window detail for troubleshooting |
 

@@ -1,5 +1,11 @@
 # Back to the tile after a maximize
 
+## Status
+Implemented (branch `maximize-from-tile`), tested in the nested KWin (unit tests and real-KWin
+scenarios), and joint-tested with KDE Snap Overlay's `fix/restore-not-a-snap`. The live check on
+the user's desktop (*Feasibility checks*, 5) is the preview before the release. The X11 decision
+holds: X11 windows get the re-tile, not the swap.
+
 ## Intent
 A window in a tile (a quick tile, or a custom Meta+T tile) that the user maximizes goes back into
 that tile when it is restored, as on Windows 11. The user maximizes to see something bigger for a
@@ -373,8 +379,8 @@ The overlay's maintainer checks it before adding any rule.
   - save and reopen;
   - older data;
   - a window maximized without a tile (unchanged behaviour).
-- **Real KWin (`tests/kwin/scenarios.py`).** The test app's configures are logged (as in the
-  measurement above, `WAYLAND_DEBUG`). Scenarios assert the configure sizes, not only the final
+- **Real KWin (`tests/kwin/scenarios.py`).** The test app's resizes are logged (as in the
+  measurement above, by the test window's `log-resizes`, read with `Sandbox.resizes`). Scenarios assert the configure sizes, not only the final
   geometry:
   - a double-click restore;
   - a shortcut restore;
