@@ -1,0 +1,7 @@
+# Keep development and test tooling out of GitHub's language bar, so it shows
+# what ships (QML and JavaScript in src/, the shell installer). The files stay
+# in the repo.
+tests/** linguist-vendored
+types/** linguist-vendored
+bin/** linguist-vendored
+Makefile linguist-vendored
