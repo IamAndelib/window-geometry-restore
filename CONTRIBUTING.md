@@ -150,6 +150,24 @@ on, and how to test a change before it reaches anyone's desktop.
   no longer has the old monitor), then emits `outputChanged`, then `screensChanged`. On replug
   it moves windows back itself.
 - **Maximizing** untiles a window.
+- **Around a maximize from a tile** (6.8.0 source: `tiles/tile.cpp`, `tiles/quicktile.cpp`,
+  `window.cpp`, `x11window.cpp`, `workspace.cpp`):
+  - The tile leaves the window after `maximizedAboutToChange`. A quick root with no window left
+    in its tiles then puts its splits back to half (`tryReset`, on `windowRemoved`), still inside
+    the maximize. `Tile::setRelativeGeometry` emits `absoluteGeometryChanged` (6.4 to 6.8) for
+    the reset as for a split the user drags.
+  - `requestTile(tile)` takes the current geometry as the restore geometry only when the window
+    has neither a requested tile nor a committed one (`m_tile`). A Wayland window commits its
+    tile when the app acknowledges the configure, an X11 window at once
+    (`X11Window::doSetQuickTileMode`). So `unmanage`, a geometry write and `manage` in one call
+    stack give KWin that geometry, as long as a Wayland app hasn't acknowledged the tile yet.
+  - Escape during a drag or resize (`finishInteractiveMoveResize(cancel)`) maximizes the window
+    again with the restore geometry it had as the drag started. A drop on the top edge maximizes
+    it too, after the move has ended. `interactiveMoveResizeFinished` comes after either.
+  - Resizing a maximized window by a side drops that axis (`maximize(mode ^ axis, …)`), its
+    restore geometry that axis resized; by a corner, `maximize(MaximizeRestore, …)`.
+  - `~Workspace` unloads scripts before it lets go of windows: a script can still call into its
+    windows as it unloads.
 - **Restore geometry.** `setMaximize(v, h, restore)` keeps `restore` as the geometry to return to,
   but only when the maximize state changes (an unchanged mode returns early). A window mapped
   maximized by its app has no restore geometry. Dragging a maximized window out unmaximizes it

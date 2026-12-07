@@ -51,8 +51,10 @@ const REQUIRED_FUNCTIONS = [
     'canPlace', 'fitLength', 'targetFor', 'rectEquals', 'dropRetries', 'setGeometry', 'notePlacement', 'applySave', 'applyMaximized', 'reapplyProvisional',
     'percentText', 'rootTileFor', 'isTileAt', 'findCustomTile', 'quickRootFor', 'planTile', 'startTile', 'quickTileWhenActive',
     'restoreQuickSplit', 'cancelPendingTile',
-    'isX11Window', 'tileAreaOf', 'onMaximizeAboutToChange', 'onMaximizedChanged', 'swapToTile', 'swapRestoreTarget',
-    'retileAfterRestore', 'startSwapBack', 'runSwapBacks', 'onMoveResizeFinished',
+    'isX11Window', 'tileAreaOf', 'otherQuickTileHeld', 'maxTileUsable', 'onMaximizeAboutToChange', 'setMaxTileAside',
+    'watchMaxTile', 'unwatchMaxTile', 'dropMaxTile', 'onMaxTileGeometryChanged', 'onMaximizedChanged', 'swapToTile',
+    'swapRestoreTarget', 'retileAfterRestore', 'repairTileRestore', 'fallBackFromTile', 'startSwapBack', 'runSwapBacks',
+    'onMoveResizeFinished', 'releaseMaxTile', 'releaseMaxTiles',
     'sweepRetries', 'sweepSessions', 'sweepPredictions', 'isIdle', 'ensureTick', 'onTick',
     'handleAdded', 'handleRemoved', 'startup', 'shutdown'
 ]
@@ -83,16 +85,30 @@ function makeTile(output, parent, rel, custom) {
         tiles: [],
         windows: [],
         _rel: { ...rel },
+        _handlers: {},
         get relativeGeometry() { return { ...this._rel } },
         // Tile::setRelativeGeometry: managed windows follow, and a quick root moves its splits.
         set relativeGeometry(r) {
             this._set(r)
             if (parent && parent._relayout) parent._relayout(this)
         },
+        // Tile::setRelativeGeometry emits absoluteGeometryChanged on a change, then moves its windows.
         _set(r) {
+            const old = this._rel
             this._rel = { x: r.x, y: r.y, width: r.width, height: r.height }
+            if (old.x !== r.x || old.y !== r.y || old.width !== r.width || old.height !== r.height) {
+                for (const fn of [...(this._handlers.absoluteGeometryChanged || [])]) fn()
+            }
             for (const w of [...this.windows]) w._setFrame(this.absoluteGeometry)
         },
+        get absoluteGeometryChanged() {
+            const handlers = this._handlers.absoluteGeometryChanged || (this._handlers.absoluteGeometryChanged = [])
+            return {
+                connect: (fn) => handlers.push(fn),
+                disconnect: (fn) => { const i = handlers.indexOf(fn); if (i !== -1) handlers.splice(i, 1) }
+            }
+        },
+        _connected(name) { return (this._handlers[name] || []).length },
         get absoluteGeometry() {
             const g = output.geometry
             const r = this._rel
@@ -320,6 +336,10 @@ function makeWindow(fields) {
         // Wayland as it is: a mode KWin requests stays pending until the app acknowledges it
         // (_confirmPending), and only then is maximizedChanged emitted.
         _asyncMaximize: false,
+        // A KWin that keeps a window's tile through a maximize (KDE bug 494229 fixed).
+        _keepsTileOnMaximize: false,
+        // What KWin captured as the drag started (startInteractiveMoveResize), for a cancel.
+        _dragStart: null,
         // KWin confirms it: maximized, at whatever geometry was written meanwhile.
         _confirmPending() {
             const old = this.maximizeMode
@@ -347,7 +367,7 @@ function makeWindow(fields) {
             if (restore && restore.width) this._maxRestore = { x: restore.x, y: restore.y, width: restore.width, height: restore.height }
             else if (this.tile && this._restoreGeometry) this._maxRestore = { ...this._restoreGeometry }
             else if (!this.maximizeMode) this._maxRestore = current
-            if (mode && this.tile) {
+            if (mode && this.tile && !this._keepsTileOnMaximize) {
                 this._leaveTile()
                 this.tile = null
                 this._emit('tileChanged')
@@ -378,6 +398,7 @@ function makeWindow(fields) {
         // the script gets to do first on a gentle drag; a fast one gives it no time.
         _dragOutOfMaximize(x, y, between) {
             const full = { ...this._g }
+            this._dragStart = { frame: { ...full }, mode: this._pendingMaximize ?? this.maximizeMode, restore: this._maxRestore ? { ...this._maxRestore } : null }
             // KWin is in the move as it emits interactiveMoveResizeStarted.
             this.move = true
             this.emitMoveResizeStarted()
@@ -390,6 +411,16 @@ function makeWindow(fields) {
             this._emit('maximizedChanged')
             this._setFrame({ x, y, width: restore.width, height: restore.height })
             this.move = false
+        },
+        // Escape during that drag (Window::finishInteractiveMoveResize(cancel)): out of the move,
+        // back at the geometry the drag started from, maximized again with the restore geometry
+        // KWin had then, and only then interactiveMoveResizeFinished.
+        _cancelDrag() {
+            const start = this._dragStart
+            this.move = false
+            this._setFrame({ ...start.frame })
+            if (start.mode) this.setMaximize(!!(start.mode & 1), !!(start.mode & 2), start.restore)
+            this.emitMoveResizeFinished()
         },
         // The user resizes a maximized window by a corner (Meta+right-drag): KWin un-maximizes it
         // to the resized geometry (Window::updateInteractiveMoveResize: maximize(MaximizeRestore,
@@ -5092,4 +5123,327 @@ test('a tile\'s window area: inside the maximize area, minus the tile\'s padding
     }
     assert.deepEqual(rt.tileAreaOf(quickRootOf(outputs[0]).tiles[0]), { x: 0, y: 0, w: 960, h: 1080 }, 'quick tiles: no padding')
     assert.equal(rt.tileAreaOf({ get absoluteGeometry() { throw new Error('deleted') } }), null)
+})
+
+// Fallbacks: KWin's own behaviour, the window at its floating geometry (it went to the tile's
+// area first: a visible move, accepted for these rare cases).
+function assertFellBack(rt, w, frame = [300, 200, 1000, 650]) {
+    assert.deepEqual(frameOf(w), frame)
+    assert.equal(w.tile, null)
+    assert.ok(rt.getLogs().some((l) => l.includes('falls back')), 'logged')
+}
+
+test('maximized from a tile, the tile gone meanwhile (layout edited): falls back to the floating geometry', () => {
+    const rt = buildRuntime()
+    const { w, left } = tiledLeft(rt)
+    w.setMaximize(true, true)
+    rt.flushLater()
+    // A deleted tile: QML reads its properties as undefined, and calling it throws.
+    let managed = 0
+    Object.defineProperty(left, 'absoluteGeometry', { get: () => undefined })
+    left.manage = () => { managed++; throw new TypeError('Cannot call method \'manage\' of null') }
+    w.setMaximize(false, false)
+    rt.flushLater()
+    assertFellBack(rt, w)
+    assert.equal(managed, 0, 'not asked')
+})
+
+test('maximized from a tile, moved to another monitor meanwhile: falls back to the floating geometry there', () => {
+    const rt = buildRuntime()
+    const { w, left } = tiledLeft(rt)
+    w.setMaximize(true, true)
+    rt.flushLater()
+    w._moveToOutput(outputs[1], { x: 2000, y: 0, width: 1280, height: 1024 })
+    w.setMaximize(false, false)
+    rt.flushLater()
+    // As KWin carries a maximized window's restore geometry along: the same place on HDMI-A-1.
+    assertFellBack(rt, w, [2300, 200, 1000, 650])
+    assert.equal(left._managed, 0)
+})
+
+test('maximized from a tile, sent to another desktop meanwhile: falls back to the floating geometry', () => {
+    const rt = buildRuntime()
+    const { w, left } = tiledLeft(rt)
+    w.setMaximize(true, true)
+    rt.flushLater()
+    w._moveToDesktop(2)
+    w.setMaximize(false, false)
+    rt.flushLater()
+    assertFellBack(rt, w)
+    assert.equal(left._managed, 0)
+})
+
+test('maximized from a tile, KWin\'s manage refused on restore: falls back to the floating geometry', () => {
+    const rt = buildRuntime()
+    const { w, left } = tiledLeft(rt)
+    w.setMaximize(true, true)
+    rt.flushLater()
+    left.manage = () => false
+    w.setMaximize(false, false)
+    rt.flushLater()
+    assertFellBack(rt, w)
+})
+
+test('tiled elsewhere while maximized: stays there, floating size repaired', () => {
+    const rt = buildRuntime()
+    const { w, left } = tiledLeft(rt)
+    w.setMaximize(true, true)
+    rt.flushLater()
+    // Meta+Right: KWin un-maximizes it to its restore target (the left tile's area, swapped) and
+    // records that as the floating geometry, as the window enters a tile from none.
+    const right = quickRootOf(outputs[0]).tiles[1]
+    right.manage(w)
+    assert.deepEqual(w._restoreGeometry, left.absoluteGeometry, 'precondition: KWin took the swapped target')
+    rt.flushLater()
+    assert.equal(w.tile, right)
+    assert.deepEqual(frameOf(w), [960, 0, 960, 1080])
+    assert.deepEqual(w._restoreGeometry, { x: 300, y: 200, width: 1000, height: 650 })
+    assert.ok(!left.windows.includes(w), 'not back in the left tile')
+    w._dragOut(500, 300)
+    assert.deepEqual([w.width, w.height], [1000, 650])
+})
+
+test('X11 window tiled elsewhere while maximized: no repair needed, its restore target stayed floating', () => {
+    const rt = buildRuntime()
+    const { w } = tiledLeft(rt, { x11: true })
+    w.setMaximize(true, true)
+    rt.flushLater()
+    const right = quickRootOf(outputs[0]).tiles[1]
+    right.manage(w)
+    rt.flushLater()
+    assert.equal(w.tile, right)
+    assert.equal(right._managed, 1, 'no unmanage and manage again: three configures for an X11 app')
+    assert.deepEqual(w._restoreGeometry, FREE)
+})
+
+test('a resized quick tile comes back at its width after KWin reset the split', () => {
+    const rt = buildRuntime()
+    const { w, left } = tiledLeft(rt)
+    left.relativeGeometry = { x: 0, y: 0, width: 0.7, height: 1 }
+    assert.equal(w.width, 1344, 'precondition: the window follows the split')
+    w.setMaximize(true, true)
+    assert.equal(left.relativeGeometry.width, 0.5, 'precondition: KWin reset the split, no quick tile holds a window')
+    rt.flushLater()
+    w.setMaximize(false, false)
+    rt.flushLater()
+    assert.equal(w.tile, left)
+    assert.equal(w.width, Math.round(0.7 * 1920))
+    assert.deepEqual(w._restoreGeometry, FREE)
+})
+
+test('a split the user moved while maximized (another window still tiled) is followed', () => {
+    const rt = buildRuntime()
+    const { w, left } = tiledLeft(rt)
+    const right = quickRootOf(outputs[0]).tiles[1]
+    const other = makeWindow({ cls: 'other', caption: 'Other', x: 1000, y: 100, width: 700, height: 500 })
+    rt.trackWindow(other)
+    other._tileTo(right)
+    w.setMaximize(true, true)
+    rt.flushLater()
+    right.relativeGeometry = { x: 0.6, y: 0, width: 0.4, height: 1 }
+    rt.flushLater()
+    assert.deepEqual(w._maxRestore, { x: 0, y: 0, width: 1152, height: 1080 }, 'restore target: the tile at its new size')
+    w.setMaximize(false, false)
+    assert.equal(w.width, 1152, 'KWin restores it at the new size')
+    rt.flushLater()
+    assert.equal(w.tile, left)
+    assert.equal(w.width, 0.6 * 1920)
+    assert.equal(other.width, 768, 'the other window keeps the split the user chose')
+})
+
+test('two windows maximized from the same quick tile each go back on their own restore', () => {
+    const rt = buildRuntime()
+    const { w: a, left } = tiledLeft(rt)
+    const b = makeWindow({ cls: 'other', caption: 'B', x: 400, y: 300, width: 900, height: 500 })
+    rt.trackWindow(b)
+    b._tileTo(left)
+    a.setMaximize(true, true)
+    rt.flushLater()
+    b.setMaximize(true, true)
+    rt.flushLater()
+    a.setMaximize(false, false)
+    rt.flushLater()
+    assert.equal(a.tile, left)
+    assert.deepEqual(a._restoreGeometry, FREE)
+    assert.equal(b.maximizeMode, 3, 'the other one stays maximized')
+    assert.equal(b.tile, null)
+    b.setMaximize(false, false)
+    rt.flushLater()
+    assert.equal(b.tile, left)
+    assert.deepEqual(b._restoreGeometry, { x: 400, y: 300, width: 900, height: 500 })
+    assert.deepEqual(left.windows, [a, b])
+})
+
+test('KWin keeps the tile through a maximize itself (a future KWin): the script steps aside', () => {
+    const rt = buildRuntime()
+    const { w, left, entry } = tiledLeft(rt)
+    w._keepsTileOnMaximize = true
+    w.setMaximize(true, true)
+    const calls = w._maximizeCalls
+    rt.flushLater()
+    assert.equal(w._maximizeCalls, calls, 'no swap')
+    assert.equal(entry.maxTile, null)
+    assert.equal(left._connected('absoluteGeometryChanged'), 0, 'the tile is not watched')
+    w.setMaximize(false, false)
+    rt.flushLater()
+    assert.equal(left._managed, 0, 'no manage on restore')
+})
+
+test('unload while swapped: KWin restores floating afterwards', () => {
+    const rt = buildRuntime()
+    const { w, left } = tiledLeft(rt)
+    w.setMaximize(true, true)
+    rt.flushLater()
+    assert.deepEqual(w._maxRestore, left.absoluteGeometry, 'precondition: swapped')
+    rt.shutdown()
+    assert.deepEqual(w._maxRestore, { x: 300, y: 200, width: 1000, height: 650 })
+    assert.equal(w.maximizeMode, 3, 'still maximized')
+    assert.equal(left._connected('absoluteGeometryChanged'), 0, 'the tile is not watched any more')
+    // The script loaded again (a reload), the window adopted while maximized.
+    fakeWorkspace.stackingOrder = [w]
+    let again
+    try {
+        again = buildRuntime(rt.blobRef())
+    } finally {
+        fakeWorkspace.stackingOrder = []
+    }
+    w.setMaximize(false, false)
+    again.flushLater()
+    assert.deepEqual(frameOf(w), [300, 200, 1000, 650])
+    assert.equal(w.tile, null)
+})
+
+test('a window renamed to an excluded app while maximized from a tile: its restore target is floating again', () => {
+    const rt = buildRuntime('{}', { blacklist: 'com.example.private' })
+    const { w, left } = tiledLeft(rt)
+    w.setMaximize(true, true)
+    rt.flushLater()
+    assert.deepEqual(w._maxRestore, left.absoluteGeometry, 'precondition: swapped')
+    renameTo(w, 'com.example.private', 'Private')
+    assert.deepEqual(Object.keys(rt.trackedRef()), [], 'precondition: no longer tracked')
+    assert.deepEqual(w._maxRestore, { x: 300, y: 200, width: 1000, height: 650 })
+    assert.equal(w.maximizeMode, 3)
+    assert.equal(left._connected('absoluteGeometryChanged'), 0)
+})
+
+test('a fast flick (press, drag and release before the timer): the floating size all the same', () => {
+    const rt = buildRuntime()
+    const { w } = tiledLeft(rt)
+    w.setMaximize(true, true)
+    rt.flushLater()
+    // KWin handles the whole flick in one dispatch: un-maximized to the tile's area, then dropped.
+    w._dragOutOfMaximize(800, 400)
+    w.emitMoveResizeFinished()
+    rt.flushLater()
+    assert.deepEqual(frameOf(w), [800, 400, 1000, 650])
+    assert.equal(w.tile, null)
+})
+
+test('Escape during a drag out of the maximize: maximized again from the same tile, back to it on restore', () => {
+    const rt = buildRuntime()
+    const { w, left, entry } = tiledLeft(rt)
+    w.setMaximize(true, true)
+    rt.flushLater()
+    w._dragOutOfMaximize(800, 400, () => rt.flushLater())
+    // KWin maximizes it again with the restore target it had as the drag started: the tile's area.
+    w._cancelDrag()
+    rt.flushLater()
+    assert.equal(w.maximizeMode, 3)
+    assert.ok(entry.maxTile, 'the tile is noted again')
+    assert.deepEqual(w._maxRestore, left.absoluteGeometry)
+    w.setMaximize(false, false)
+    rt.flushLater()
+    assert.equal(w.tile, left)
+    assert.deepEqual([w._restoreGeometry.width, w._restoreGeometry.height], [1000, 650], 'the floating size, for a drag out')
+})
+
+test('a drag out of the maximize that ends maximized on another monitor: not back to the tile', () => {
+    const rt = buildRuntime()
+    const { w, left, entry } = tiledLeft(rt)
+    w.setMaximize(true, true)
+    rt.flushLater()
+    w._dragOutOfMaximize(2100, 100, () => rt.flushLater())
+    w._moveToOutput(outputs[1], { x: 2100, y: 100, width: 1000, height: 650 })
+    // Dropped on HDMI-A-1's top edge: KWin maximizes it there.
+    w.setMaximize(true, true, { x: 2100, y: 100, width: 1000, height: 650 })
+    w.emitMoveResizeFinished()
+    rt.flushLater()
+    assert.equal(entry.maxTile, null)
+    assert.equal(left._connected('absoluteGeometryChanged'), 0)
+    w.setMaximize(false, false)
+    rt.flushLater()
+    assert.equal(w.tile, null)
+    assert.equal(left._managed, 0)
+})
+
+test('resized along one axis while maximized from a tile: the user\'s resize, the tile is dropped', () => {
+    const rt = buildRuntime()
+    const { w, left, entry } = tiledLeft(rt)
+    w.setMaximize(true, true)
+    rt.flushLater()
+    const calls = w._maximizeCalls
+    // Window::handleInteractiveMoveResize: a side edge of a fully maximized window drops the
+    // horizontal maximize, its restore geometry with the resized axis replaced.
+    const restore = { x: 200, y: 0, width: 1200, height: 1080 }
+    w.resize = true
+    w.emitMoveResizeStarted()
+    rt.flushLater()
+    w.setMaximize(true, false, restore)
+    w.resize = false
+    w.emitMoveResizeFinished()
+    rt.flushLater()
+    assert.equal(w._maximizeCalls, calls + 1, 'KWin\'s own only: no swap back, it would undo the resized axis')
+    assert.equal(entry.maxTile, null)
+    assert.deepEqual(w._maxRestore, restore, 'KWin\'s restore geometry left as it is')
+    assert.equal(left._connected('absoluteGeometryChanged'), 0)
+    w.setMaximize(false, false)
+    rt.flushLater()
+    assert.equal(w.tile, null)
+    assert.equal(left._managed, 0)
+})
+
+test('a window closing before the deferred calls run: nothing throws, nothing acts on it', () => {
+    const rt = buildRuntime()
+    // Restored, closed before the re-tile.
+    const { w: restored, left } = tiledLeft(rt)
+    restored.setMaximize(true, true)
+    rt.flushLater()
+    restored.setMaximize(false, false)
+    restored.emitClosed()
+    // Maximized, closed before the swap.
+    const swapped = makeWindow({ cls: 'other', caption: 'Other', ...FREE })
+    rt.trackWindow(swapped)
+    swapped._tileTo(left)
+    swapped.setMaximize(true, true)
+    swapped.emitClosed()
+    // A drag started, closed before the swap-back's timer.
+    const dragged = makeWindow({ cls: 'third', caption: 'Third', ...FREE })
+    rt.trackWindow(dragged)
+    dragged._tileTo(left)
+    dragged.setMaximize(true, true)
+    rt.flushLater()
+    const draggedCalls = dragged._maximizeCalls
+    dragged.move = true
+    dragged.emitMoveResizeStarted()
+    dragged.emitClosed()
+    rt.flushLater()
+    assert.equal(left._managed, 0, 'no re-tile')
+    assert.equal(restored._maximizeCalls, 4, 'the maximize, the swap and the restore only')
+    assert.equal(swapped._maximizeCalls, 1, 'no swap')
+    assert.equal(dragged._maximizeCalls, draggedCalls, 'no swap-back')
+    assert.equal(left._connected('absoluteGeometryChanged'), 0, 'the tile is not watched')
+    assert.deepEqual(Object.keys(rt.trackedRef()), [])
+})
+
+test('unload while a restore is under way: the window is not maximized again', () => {
+    const rt = buildRuntime()
+    const { w } = tiledLeft(rt)
+    w.setMaximize(true, true)
+    rt.flushLater()
+    // Restored, the app hasn't confirmed it yet, and the re-tile hasn't run.
+    w._asyncMaximize = true
+    w.setMaximize(false, false)
+    rt.shutdown()
+    assert.equal(w._pendingMaximize, 0, 'still being restored')
+    assert.equal(w._maximizeCalls, 4, 'the maximize, the swap and the restore only')
 })

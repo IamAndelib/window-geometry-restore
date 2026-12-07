@@ -384,7 +384,7 @@ Item {
             opened: adopted ? null : { x: Math.round(w.x), y: Math.round(w.y), w: Math.round(w.width), h: Math.round(w.height) }, restoredFrom: null, placedFrom: null, dialog: null, framed: null, unmaximizedUntil: 0,
             openedKey: named, openingCaption: caption, learnedAs: null, learnings: 0, prediction: predicted ? { from: named, until: Date.now() + Engine.PREDICTION_MS } : null,
             home: null, tile: null, free: null, pendingTile: null,
-            maxTile: null, swapping: false, requestedMode: Number(w.maximizeMode) || 0,
+            maxTile: null, draggedMaxTile: null, swapping: false, requestedMode: Number(w.maximizeMode) || 0,
             captionHandler: null, moveHandler: null, geometryHandler: null, tileHandler: null,
             desktopsHandler: null, outputHandler: null, desktopFileHandler: null,
             maximizeHandler: null, maximizedHandler: null, moveFinishedHandler: null
@@ -517,6 +517,8 @@ Item {
         disconnectSignal(entry.w, 'maximizedAboutToChange', entry.maximizeHandler)
         disconnectSignal(entry.w, 'maximizedChanged', entry.maximizedHandler)
         disconnectSignal(entry.w, 'interactiveMoveResizeFinished', entry.moveFinishedHandler)
+        unwatchMaxTile(entry.maxTile)
+        unwatchMaxTile(entry.draggedMaxTile)
     }
 
     // ---- app identity: names KWin gives late, openings learned from them ---------------------
@@ -564,6 +566,8 @@ Item {
         entry.placedFrom = null
         entry.dialog = null
         if (Engine.isListed(cls, excluded) || Engine.isListed(resourceClass, excluded)) {
+            // Excluded apps aren't brought back to a tile: KWin's own restore, as without the script.
+            releaseMaxTile(entry)
             untrack(entry)
             dbg('window of ' + label + ' is now ' + cls + ', an excluded app: no longer tracked')
             return
@@ -1983,6 +1987,45 @@ Item {
         }
     }
 
+    // Whether a window other than `w` is in one of the quick tiles beside `tile`. KWin puts the
+    // shared split back to half once none is (QuickRootTile::tryReset): a split that moves while
+    // one is, is the user's.
+    /**
+     * @param {KTile} tile
+     * @param {KWindow} w
+     * @returns {boolean}
+     */
+    function otherQuickTileHeld(tile, w) {
+        var tiles = (tile.parent && tile.parent.tiles) || []
+        for (var i = 0; i < tiles.length; i++) {
+            var windows = tiles[i].windows || []
+            for (var j = 0; j < windows.length; j++) {
+                if (windows[j] !== w) return true
+            }
+        }
+        return false
+    }
+
+    // Whether the window can go back into the tile it was maximized from: the tile is still there,
+    // and the window is still on its monitor and desktop, not full screen. Otherwise KWin's own
+    // restore wins (fallBackFromTile).
+    /**
+     * @param {Entry} entry
+     * @returns {boolean}
+     */
+    function maxTileUsable(entry) {
+        var maxTile = entry.maxTile
+        var w = entry.w
+        if (!maxTile) return false
+        var why = !tileAreaOf(maxTile.tile) ? 'the tile is gone'
+            : w.output !== maxTile.output ? 'the window is on another monitor now'
+            : entry.desktopKey !== maxTile.desktopKey ? 'the window is on another desktop now'
+            : w.fullScreen ? 'the window is full screen'
+            : ''
+        if (why) dbg(entry.label + ': not going back into the tile it was maximized from: ' + why)
+        return !why
+    }
+
     // `mode` is the one KWin requests (maximizeMode is only what the app confirmed). A maximize
     // notes the tile the window is in, before KWin drops it; a restore schedules the re-tile.
     /**
@@ -1996,16 +2039,23 @@ Item {
         if (entry.swapping || !restoreMaximizedTile) return
         var w = entry.w
         if (mode !== 0) {
-            if (entry.maxTile) {
+            if (entry.maxTile && w.resize) {
+                // A side of a maximized window resized: KWin drops that axis, its restore geometry
+                // that axis resized. The user's size, as below; no swap back, which would undo it.
+                setMaxTileAside(entry)
+            } else if (entry.maxTile) {
                 // From one maximize mode to another: the window has no tile by then.
                 entry.maxTile.mode = mode
             } else if (w.tile && !w.move && w.output) {
                 // Not in a move: a drag to the top edge maximizes a window it took out of its tile.
                 var ref = describeTile(w.tile)
-                entry.maxTile = {
+                /** @type {MaxTile} */
+                var maxTile = {
                     tile: w.tile, ref: ref, output: w.output, desktopKey: entry.desktopKey,
-                    area: tileAreaOf(w.tile), rel: ref ? ref.rel : null, mode: mode, swapped: false
+                    area: tileAreaOf(w.tile), rel: ref ? ref.rel : null, mode: mode, swapped: false, geometryHandler: null
                 }
+                entry.maxTile = maxTile
+                watchMaxTile(id, maxTile)
                 dbg(entry.label + ': maximized from a tile, to go back into it on restore')
             }
             return
@@ -2014,12 +2064,96 @@ Item {
         if (w.move || w.resize) {
             // The user's drag out of the maximize (floating, as for any window: startSwapBack),
             // or a resize, which KWin un-maximizes to the resized geometry: theirs, not a restore.
-            entry.maxTile = null
+            setMaxTileAside(entry)
             return
         }
         // Before the app confirms the restore: KWin has restored the window to the tile's area
         // by then, and the re-tile reaches the app in the same configure.
         Qt.callLater(function () { retileAfterRestore(id) })
+    }
+
+    // The user's drag or resize takes the window out of its maximize: no tile to go back to. It
+    // is kept aside until the drag ends, which KWin may end with the window maximized again:
+    // Escape gives it back its maximize and the restore target it had as the drag started.
+    /**
+     * @param {Entry} entry
+     */
+    function setMaxTileAside(entry) {
+        var maxTile = entry.maxTile
+        if (!maxTile) return
+        entry.maxTile = null
+        // KWin's restore target is its own once the window leaves the maximize.
+        maxTile.swapped = false
+        if (entry.draggedMaxTile && entry.draggedMaxTile !== maxTile) unwatchMaxTile(entry.draggedMaxTile)
+        entry.draggedMaxTile = maxTile
+    }
+
+    // Follows the tile's size while the window is maximized from it (onMaxTileGeometryChanged).
+    /**
+     * @param {string} id
+     * @param {MaxTile} maxTile
+     */
+    function watchMaxTile(id, maxTile) {
+        var handler = function () {
+            try {
+                onMaxTileGeometryChanged(id, maxTile)
+            } catch (e) {
+                log('following a tile\'s size failed: ' + e)
+            }
+        }
+        try {
+            maxTile.tile.absoluteGeometryChanged.connect(handler)
+            maxTile.geometryHandler = handler
+        } catch (e) {
+            logOnce('signal:absoluteGeometryChanged', 'cannot follow a tile\'s size (' + e + '); a window maximized from a tile resized meanwhile goes back at the old size first')
+        }
+    }
+
+    /**
+     * @param {MaxTile | null} maxTile
+     */
+    function unwatchMaxTile(maxTile) {
+        if (!maxTile || !maxTile.geometryHandler) return
+        try {
+            maxTile.tile.absoluteGeometryChanged.disconnect(maxTile.geometryHandler)
+        } catch (e) {}
+        maxTile.geometryHandler = null
+    }
+
+    /**
+     * @param {Entry} entry
+     */
+    function dropMaxTile(entry) {
+        unwatchMaxTile(entry.maxTile)
+        entry.maxTile = null
+    }
+
+    // The tile changed size while the window is maximized from it. While another window holds a
+    // quick tile beside it, or for a custom tile, that is the user's layout: the window goes back
+    // at the new size, and its restore target follows. Not the split KWin puts back to half as it
+    // maximizes the only quick-tiled window: that one is undone on restore (restoreQuickSplit).
+    // KWin may be mid-maximize here: the swap runs from a later event.
+    /**
+     * @param {string} id
+     * @param {MaxTile} maxTile
+     */
+    function onMaxTileGeometryChanged(id, maxTile) {
+        var entry = tracked[id]
+        if (!entry || entry.maxTile !== maxTile) return
+        if (maxTile.ref && maxTile.ref.kind === 'quick' && !otherQuickTileHeld(maxTile.tile, entry.w)) return
+        var area = tileAreaOf(maxTile.tile)
+        if (!area) return
+        maxTile.area = area
+        var ref = describeTile(maxTile.tile)
+        if (ref) {
+            maxTile.ref = ref
+            maxTile.rel = ref.rel
+        }
+        // A dragged split changes the tile at every step: one swap per event, to the latest area
+        // (not swapped while one is due).
+        if (!maxTile.swapped) return
+        maxTile.swapped = false
+        Qt.callLater(function () { swapToTile(id, maxTile) })
     }
 
     /**
@@ -2030,6 +2164,12 @@ Item {
         if (!entry || entry.swapping) return
         var maxTile = entry.maxTile
         if (!maxTile || maxTile.swapped || !entry.w.maximizeMode) return
+        if (entry.w.tile && entry.requestedMode) {
+            // Maximized and still in its tile: a KWin that keeps the tile itself. Left to it.
+            dbg(entry.label + ': KWin keeps its tile through the maximize, leaving it to KWin')
+            dropMaxTile(entry)
+            return
+        }
         Qt.callLater(function () { swapToTile(id, maxTile) })
     }
 
@@ -2088,22 +2228,82 @@ Item {
         var maxTile = entry && entry.maxTile
         // Maximized again meanwhile: the tile stays noted.
         if (!entry || !maxTile || entry.requestedMode) return
-        entry.maxTile = null
         var w = entry.w
+        var usable = !w.tile && maxTileUsable(entry)
+        dropMaxTile(entry)
         if (w.tile) {
-            dbg(entry.label + ': restored into a tile already, left there')
+            repairTileRestore(entry, w.tile)
+            return
+        }
+        if (!usable) {
+            fallBackFromTile(entry)
             return
         }
         try {
             var free = entry.free
             if (free) setGeometry(w, { x: free.x, y: free.y, w: free.width, h: free.height })
             if (maxTile.tile.manage(w) === false) {
-                log(entry.label + ': KWin did not take the window back into its tile')
+                dbg(entry.label + ': KWin did not take the window back into its tile')
+                fallBackFromTile(entry)
                 return
             }
+            // KWin put a quick tile's split back to half as it maximized the only quick-tiled
+            // window. Not when another one is in a quick tile: the split is the user's.
+            if (maxTile.ref && maxTile.ref.kind === 'quick' && !otherQuickTileHeld(maxTile.tile, w)) restoreQuickSplit(entry, maxTile.rel)
             log(entry.label + ': back into its tile after a maximize')
         } catch (e) {
             log(entry.label + ': putting the window back into its tile failed: ' + e)
+            fallBackFromTile(entry)
+        }
+    }
+
+    // Tiled while maximized (Meta+Right, another script's manage): KWin un-maximized it to its
+    // restore target, the swapped tile's area, and took that for its floating geometry as the
+    // window entered a tile from none. The window stays in the tile the user chose; KWin is
+    // given back the floating geometry by the same steps as the re-tile, from out of the tile.
+    // On Wayland, one configure at the tile's size. Not for X11 windows: never swapped, KWin
+    // took their floating geometry, and the steps would reach the app as three configures.
+    /**
+     * @param {Entry} entry
+     * @param {KTile} tile
+     */
+    function repairTileRestore(entry, tile) {
+        var w = entry.w
+        var free = entry.free
+        if (!free || isX11Window(w)) {
+            dbg(entry.label + ': tiled while maximized, left there')
+            return
+        }
+        try {
+            tile.unmanage(w)
+            setGeometry(w, { x: free.x, y: free.y, w: free.width, h: free.height })
+            if (tile.manage(w) === false) {
+                log(entry.label + ': KWin did not take the window back into the tile it was put in while maximized')
+                return
+            }
+            dbg(entry.label + ': tiled while maximized, its floating geometry given back to KWin')
+        } catch (e) {
+            log(entry.label + ': giving back the floating geometry of a window tiled while maximized failed: ' + e)
+        }
+    }
+
+    // KWin's own restore: the floating geometry, carried to the monitor the window is on, as KWin
+    // carries a maximized window's restore geometry. A swapped window was restored to the tile's
+    // area first, so this is a visible move, accepted for these rare cases.
+    /**
+     * @param {Entry} entry
+     */
+    function fallBackFromTile(entry) {
+        var w = entry.w
+        try {
+            var free = onCurrentMonitor(entry.free, w)
+            if (free) {
+                var rect = { x: free.x, y: free.y, w: free.width, h: free.height }
+                if (!rectEquals(w, rect)) setGeometry(w, rect)
+            }
+            log(entry.label + ': falls back to its floating geometry, not into the tile it was maximized from')
+        } catch (e) {
+            log(entry.label + ': moving the window to its floating geometry failed: ' + e)
         }
     }
 
@@ -2159,18 +2359,62 @@ Item {
     }
 
     // A drag that ends with the window still maximized: its tile is the restore target again.
+    // So does one that took it out of the maximize and ends with it maximized again as it was
+    // (Escape, or dropped on the top edge): KWin gave it back the restore target it had as the
+    // drag started. A drag ended by a different maximize (a side resized: one axis less) doesn't.
     /**
      * @param {string} id
      */
     function onMoveResizeFinished(id) {
         var entry = tracked[id]
         if (!entry) return
-        for (var i = swapBacks.length - 1; i >= 0; i--) {
-            if (swapBacks[i].id === id) swapBacks.splice(i, 1)
+        // Still maximized: the drag never took it out, the queued swap-back isn't needed. One
+        // KWin un-maximized (press, drag and release before the timer) still needs its size.
+        if (entry.requestedMode) {
+            for (var i = swapBacks.length - 1; i >= 0; i--) {
+                if (swapBacks[i].id === id) swapBacks.splice(i, 1)
+            }
+        }
+        var aside = entry.draggedMaxTile
+        if (aside) {
+            entry.draggedMaxTile = null
+            // The mode is never 0: the window is maximized again, as it was.
+            if (!entry.maxTile && !entry.w.tile && entry.requestedMode === aside.mode) {
+                entry.maxTile = aside
+                if (maxTileUsable(entry)) dbg(entry.label + ': maximized again as the drag ended, back into its tile on restore')
+                else dropMaxTile(entry)
+            } else {
+                unwatchMaxTile(aside)
+            }
         }
         var maxTile = entry.maxTile
         if (!maxTile || maxTile.swapped || !entry.requestedMode) return
         Qt.callLater(function () { swapToTile(id, maxTile) })
+    }
+
+    // Puts KWin's floating restore target back for a window still swapped, as the script lets go
+    // of it while it stays open: KWin's own restore then works without the script. The tile stays
+    // noted, for the window's save.
+    /**
+     * @param {Entry} entry
+     */
+    function releaseMaxTile(entry) {
+        var maxTile = entry.maxTile
+        var free = entry.free
+        // Not once KWin was asked to restore it (the re-tile is due): the swap would maximize it again.
+        if (!maxTile || !maxTile.swapped || !free || !entry.requestedMode) return
+        try {
+            swapRestoreTarget(entry, { x: free.x, y: free.y, w: free.width, h: free.height })
+            maxTile.swapped = false
+            dbg(entry.label + ': let go of while maximized from a tile, restore target back to floating')
+        } catch (e) {
+            log(entry.label + ': putting back the floating restore target failed: ' + e)
+        }
+    }
+
+    // Script unload or KWin exit (KWin unloads scripts before it lets go of windows).
+    function releaseMaxTiles() {
+        for (var id in tracked) releaseMaxTile(tracked[id])
     }
 
     // ---- timer: retries, session deadlines, unconfirmed guesses -----------------------------
@@ -2307,8 +2551,10 @@ Item {
     }
 
     // Script unload or KWin exit: windows still open are saved as if they closed now,
-    // so a logout, reboot or reload that never closed them keeps their layout.
+    // so a logout, reboot or reload that never closed them keeps their layout. KWin's restore
+    // targets are put back first: a window maximized from a tile restores floating without the script.
     function shutdown() {
+        releaseMaxTiles()
         for (var id in tracked) {
             try {
                 releaseWindow(id)

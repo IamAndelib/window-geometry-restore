@@ -286,6 +286,9 @@ interface Entry {
     pendingTile: PendingTile | null
     /** The tile it was maximized from, while maximized (main.qml onMaximizeAboutToChange). */
     maxTile: MaxTile | null
+    /** The tile it was maximized from, set aside while the user's drag or resize took it out of
+     *  the maximize (main.qml setMaxTileAside): back if the drag ends with it maximized again. */
+    draggedMaxTile: MaxTile | null
     /** The script is changing KWin's restore target (swapRestoreTarget): not the user's maximize. */
     swapping: boolean
     /** The maximize mode KWin last requested (maximizedAboutToChange); maximizeMode is only what
@@ -317,6 +320,8 @@ interface MaxTile {
     mode: number
     /** KWin's restore target is `area` (swapRestoreTarget), not the floating geometry. */
     swapped: boolean
+    /** Connected to the tile's absoluteGeometryChanged while noted (main.qml watchMaxTile). */
+    geometryHandler: KHandler | null
 }
 
 /** A drag of a window maximized from a tile, waiting for the swap back to `free` (main.qml

@@ -40,6 +40,9 @@ interface KTile {
     readonly windows: KWindow[]
     /** Custom (Meta+T) tiles only: quick tiles have none. */
     readonly layoutDirection?: number
+    /** Tile::setRelativeGeometry emits it (a split moved, KWin's quick-split reset); in KWin
+     *  6.4 to 6.8. */
+    readonly absoluteGeometryChanged: KSignal
     manage(window: KWindow): boolean
     unmanage(window: KWindow): boolean
 }
