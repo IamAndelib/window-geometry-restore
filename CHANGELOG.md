@@ -9,7 +9,7 @@ Notable changes to Window Geometry Restore. Each release's GitHub notes are publ
 - **It works across a relaunch.** An app closed maximized over a tile reopens maximized, and restoring it puts it in the tile (this also needs *Restore tiled windows into their tile*).
 - **New setting: Restoring a maximized window puts it back into its tile** (on by default). Off, KWin restores the window floating.
 - Limits: apps running through XWayland go back into the tile too, but may show one frame at the old size on a double-click or button restore. If the tile is gone, or the window was moved to another monitor or desktop while maximized, it restores floating. A resize out of the maximize is yours, with no re-tile.
-- Works with KDE Snap Overlay: going back into the tile is no snap there (its 2.1 release, or its `fix/restore-not-a-snap` build, is needed to avoid a stray Snap Assist).
+- Needs KDE Snap Overlay newer than 2.0.0 (its next release); with 2.0.0, restoring a window into its tile opens Snap Assist.
 
 **Under the hood**
 - While a window is maximized from a tile, KWin's restore geometry is made the tile's area (the swap), so that a restore lands on the tile and the app gets one configure. The re-tile runs from `Qt.callLater` after `maximizedAboutToChange(0)`, before the app confirms, with the floating geometry written just before `manage`. A drag swaps the floating geometry back from a zero-length `Timer` started at `interactiveMoveResizeStarted`. X11 windows get no swap, only the re-tile. Nothing calls into KWin from inside `maximizedAboutToChange`.
