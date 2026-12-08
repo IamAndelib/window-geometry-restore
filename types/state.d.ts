@@ -28,6 +28,8 @@ interface Save extends Geometry {
     /** KWin's maximize mode at close (0 none, 1 vertical, 2 horizontal, 3 both); x/y/width/height
      *  are then the normal geometry to return to. */
     maximized: number
+    /** The tile it was in before it was maximized (saved as mt); null when it wasn't tiled. */
+    maxTile: TileRef | null
     /** When the window closed (ms, strictly increasing per close: close order). 0 for saves from
      *  older versions. */
     closedAt: number
@@ -40,7 +42,7 @@ interface Save extends Geometry {
 }
 
 /** What Engine.makeSave is built from. */
-type SaveFields = Geometry & { caption?: string; tile?: TileRef | null; free?: Geometry | null; maximized?: number; closedAt?: number; framed?: boolean | null; closedOn?: string }
+type SaveFields = Geometry & { caption?: string; tile?: TileRef | null; free?: Geometry | null; maximized?: number; maxTile?: TileRef | null; closedAt?: number; framed?: boolean | null; closedOn?: string }
 
 /** An app's windows on one desktop. `saves` are in close order, the save closed last at the end:
  *  finalizeMonitor appends the closing monitor's part after the others' (kept in their order).
@@ -79,6 +81,7 @@ interface EncodedSave {
     t?: EncodedTile
     f?: EncodedRect & { o: EncodedOutput | null }
     max?: number
+    mt?: EncodedTile
     /** Close time (optional; older versions ignore it). */
     ct?: number
     /** 1 framed by KWin (a title bar), 0 not (optional; older versions ignore it). */
@@ -225,15 +228,18 @@ interface PendingTile {
     output: KOutput
     /** The pre-tile geometry, written just before tiling. */
     free: PixelRect | null
+    /** The maximize mode to give the window once tiled (saved maximized from this tile), or 0. */
+    maximize?: number
     until: number
     handler: KHandler | null
 }
 
 /** How to tile a window (planTile): a tile to manage now, or a quick tile once it is active.
- *  `free`: the pre-tile geometry applySave wrote, if any. */
+ *  `free`: the pre-tile geometry applySave wrote, if any. `maximize`: the maximize mode to give
+ *  the window once tiled (a save maximized from this tile, applySave), if any. */
 type Tiling =
-    | { tile: KTile; quick?: undefined; rel?: Rel | null; free?: PixelRect | null }
-    | { tile?: undefined; quick: number; rel: Rel | null; output: KOutput; free?: PixelRect | null }
+    | { tile: KTile; quick?: undefined; rel?: Rel | null; free?: PixelRect | null; maximize?: number }
+    | { tile?: undefined; quick: number; rel: Rel | null; output: KOutput; free?: PixelRect | null; maximize?: number }
 
 /** A window's geometry on its own monitor, or the save a provisional placement came from. */
 type Home = Geometry & { maximized?: number; tile?: TileRef | null; free?: Geometry | null }
@@ -281,6 +287,20 @@ interface Entry {
     tile: TileRef | null
     free: Geometry | null
     pendingTile: PendingTile | null
+    /** The tile it was maximized from, while maximized (main.qml onMaximizeAboutToChange). */
+    maxTile: MaxTile | null
+    /** The tile it was maximized from, set aside while the user's drag or resize took it out of
+     *  the maximize (main.qml setMaxTileAside): back if the drag ends with it maximized again. */
+    draggedMaxTile: MaxTile | null
+    /** The script is changing KWin's restore target (swapRestoreTarget): not the user's maximize. */
+    swapping: boolean
+    /** The maximize mode KWin last requested (maximizedAboutToChange); maximizeMode is only what
+     *  the app confirmed. */
+    requestedMode: number
+    /** Maximized with no tile to go back to while KWin's restore target is still the tile's area:
+     *  the target becomes this floating geometry once KWin confirmed the maximize (main.qml
+     *  swapToFloating). */
+    floatingTarget: Geometry | null
     captionHandler: KHandler | null
     moveHandler: KHandler | null
     geometryHandler: KHandler | null
@@ -288,7 +308,41 @@ interface Entry {
     desktopsHandler: KHandler | null
     outputHandler: KHandler | null
     desktopFileHandler: KHandler | null
+    maximizeHandler: KHandler | null
+    maximizedHandler: KHandler | null
+    moveFinishedHandler: KHandler | null
 }
+
+/** The tile a window was maximized from, noted as KWin was about to maximize it. */
+interface MaxTile {
+    tile: KTile
+    ref: TileRef | null
+    output: KOutput
+    desktopKey: string
+    /** The tile's window area (main.qml tileAreaOf), taken before KWin's quick-split reset;
+     *  null if unreadable. */
+    area: PixelRect | null
+    rel: Rel | null
+    /** The maximize mode, as last requested. */
+    mode: number
+    /** KWin's restore target is `area` (swapRestoreTarget), not the floating geometry. */
+    swapped: boolean
+    /** Connected to the tile's absoluteGeometryChanged while noted (main.qml watchMaxTile). */
+    geometryHandler: KHandler | null
+    /** The tile's parent, whose childTilesChanged is connected to `parentHandler` while noted:
+     *  a custom tile removed from the layout is `gone` (main.qml watchMaxTile). */
+    parent: KTile | null
+    parentHandler: KHandler | null
+    gone: boolean
+    /** The floating geometry as the user's last drag started, if KWin's restore target was the
+     *  tile's area then (`swapped`): KWin gives that target to a maximize that ends the drag
+     *  (main.qml onMoveResizeFinished), where its own would have been this geometry. */
+    targetAtDrag: Geometry | null
+}
+
+/** A drag of a window maximized from a tile, waiting for the swap back to `free` (main.qml
+ *  startSwapBack). */
+interface SwapBack { id: string; free: Geometry }
 
 /** A geometry write that hasn't stuck yet. */
 interface Retry { id: string; target: PixelRect; tries: number; born: number }

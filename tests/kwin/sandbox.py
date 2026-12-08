@@ -14,7 +14,9 @@ user's real session or config. Inside it:
 - KWin's state is read by loading tiny JS "probe" scripts over D-Bus that
   print JSON into KWin's log;
 - KWin can be restarted in the same HOME (a logout and login), and the
-  script's saved data is read from that HOME.
+  script's saved data is read from that HOME;
+- on request, an app logs every size it takes (resizes()), runs through
+  Xwayland (xwayland=True, x11=True), or KWin animates (animations=True).
 
 Run inside the dev container only: python3 -I tests/kwin/scenarios.py
 """
@@ -23,6 +25,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -37,11 +40,20 @@ PKG_ID = "windowgeometryrestore"
 STORE_KEY = "windowgeometryrestore_windows"
 QDBUS = shutil.which("qdbus-qt6") or shutil.which("qdbus6") or "/usr/lib64/qt6/bin/qdbus"
 BTN_LEFT = 0x110
+BTN_RIGHT = 0x111
+KEY_LEFTMETA = 125
 LOG_PREFIX = "WindowGeometryRestore: "
 
 
 class SandboxError(RuntimeError):
     pass
+
+
+def titlebar(w):
+    """A point on a window's title bar, from KWin's view of it (Sandbox.window): the middle of
+    the bar, 12 px down."""
+    g = w["geo"]
+    return (g["x"] + g["w"] / 2, g["y"] + 12)
 
 
 def _build(out_dir):
@@ -64,6 +76,23 @@ def _build(out_dir):
     subprocess.run(["g++", "-std=c++17", "-fPIC", "-O1", "-Wall", "-Wextra", "-Werror",
                     "-o", str(testwindow), str(HERE / "testwindow.cpp"), *qt], check=True)
     return outputctl, testwindow
+
+
+def _x11_socket():
+    """A listening X11 socket for Xwayland, and its display name. Abstract (Linux) sockets only:
+    the container's /tmp/.X11-unix belongs to the host, so KWin refuses to make its own there,
+    and an abstract name needs no directory. Each name is tried until one is free (the host's
+    displays and other sandboxes share the namespace)."""
+    for n in range(100, 1000):
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            s.bind("\0/tmp/.X11-unix/X%d" % n)
+        except OSError:
+            s.close()
+            continue
+        s.listen(16)
+        return s, ":%d" % n
+    raise SandboxError("no free X11 display")
 
 
 class Pointer:
@@ -108,6 +137,11 @@ class Pointer:
         self.fake.button(button, 1 if pressed else 0)
         self.display.flush()
 
+    def key(self, pressed, key):
+        """A key by its Linux evdev code."""
+        self.fake.keyboard_key(key, 1 if pressed else 0)
+        self.display.flush()
+
     def close(self):
         try:
             self.display.disconnect()
@@ -134,7 +168,8 @@ class App:
 
 class Sandbox:
     def __init__(self, outputs=2, width=1920, height=1080, script_config=None,
-                 windows_config=None, desktops=1, desktop_ids=None, rules=None, keep=False):
+                 windows_config=None, desktops=1, desktop_ids=None, rules=None, keep=False,
+                 xwayland=False, animations=False):
         self.outputs = outputs
         self.width = width
         self.height = height
@@ -145,8 +180,17 @@ class Sandbox:
         self.desktop_ids = desktop_ids or []
         self.rules = rules or []
         self.keep = keep
+        # Xwayland for apps opened with x11=True; KWin's animations as on a desktop.
+        self.xwayland = xwayland
+        self.animations = animations
         self.kwin = None
         self.bus = None
+        # Xwayland's listening and init sockets, made once and kept across KWin restarts.
+        self.x11_sockets = []
+        self.x11_display = None
+        self._xwayland_args = []
+        # Each app's stderr, by title, for apps opened with log_resizes.
+        self._app_logs = {}
         self.clients = []
         self.pointer = None
         # /var/tmp is the container's own (distrobox shares /tmp and $HOME
@@ -198,10 +242,11 @@ class Sandbox:
         lines += ["", "[Windows]"] + ["%s=%s" % kv for kv in self.windows_config.items()]
         lines += ["", "[Desktops]", "Number=%d" % self.desktops, "Rows=1"]
         lines += ["Id_%d=%s" % (i + 1, d) for i, d in enumerate(self.desktop_ids)]
-        lines += ["", "[Compositing]", "AnimationSpeed=0"]
+        # No animations unless asked for: positions settle at once, so probes are deterministic.
+        if not self.animations:
+            lines += ["", "[Compositing]", "AnimationSpeed=0"]
+            (cfg / "kdeglobals").write_text("[KDE]\nAnimationDurationFactor=0\n")
         (cfg / "kwinrc").write_text("\n".join(lines) + "\n")
-        # No animations: positions settle at once, so probes are deterministic.
-        (cfg / "kdeglobals").write_text("[KDE]\nAnimationDurationFactor=0\n")
         if self.rules:
             self.write_rules(self.rules)
 
@@ -238,6 +283,13 @@ class Sandbox:
                                      "--address=unix:path=" + str(self.root / "bus")],
                                     env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.wait(lambda: (self.root / "bus").exists(), 5, "dbus-daemon")
+        if self.xwayland:
+            (listen, self.x11_display), (init, init_display) = _x11_socket(), _x11_socket()
+            self.x11_sockets = [listen, init]
+            self._xwayland_args = ["--xwayland", "--xwayland-fd", str(listen.fileno()),
+                                   "--xwayland-display", self.x11_display,
+                                   "--xwayland-initfd", str(init.fileno()),
+                                   "--xwayland-init-display", init_display]
         self._start_kwin()
 
     def _start_kwin(self):
@@ -246,8 +298,9 @@ class Sandbox:
             ["kwin_wayland", "--virtual", "--no-lockscreen",
              "--output-count", str(self.outputs),
              "--width", str(self.width), "--height", str(self.height),
-             "--socket", "wayland-wgr"],
-            env=self._env(), stdout=log, stderr=subprocess.STDOUT)
+             "--socket", "wayland-wgr"] + self._xwayland_args,
+            env=self._env(), stdout=log, stderr=subprocess.STDOUT,
+            pass_fds=[s.fileno() for s in self.x11_sockets])
         self.wait(lambda: self._dbus_ok(), 20, "kwin_wayland on D-Bus")
         self.wait(lambda: self.probe("return workspace.screens.length")["result"] == self.outputs,
                   10, "outputs")
@@ -285,6 +338,8 @@ class Sandbox:
                     p.wait(3)
                 except subprocess.TimeoutExpired:
                     p.kill()
+        for s in self.x11_sockets:
+            s.close()
         if not self.keep:
             shutil.rmtree(self.root, ignore_errors=True)
 
@@ -417,16 +472,30 @@ class Sandbox:
 
     # ---- apps -------------------------------------------------------------
 
-    def open_app(self, app_id, title, size=(800, 500), fixed=False, maximized=False, settle=0.8, first_title=None, retitle_ms=None, dialog=False, frameless=False, maximize_late=False):
+    def open_app(self, app_id, title, size=(800, 500), fixed=False, maximized=False, settle=0.8, first_title=None, retitle_ms=None, dialog=False, frameless=False, maximize_late=False, log_resizes=False, x11=False):
         """Start an app; KWin places its window, and the script may restore it. With
         `first_title`, the window is shown with that title and renamed to `title` after it
-        (after `retitle_ms`, 300 ms by default)."""
-        args = [str(self.testwindow), app_id, first_title or title, "%dx%d" % size] + (["fixed"] if fixed else []) + (["dialog"] if dialog else []) + (["frameless"] if frameless else []) + (["maximized"] if maximized else []) + (["maximize-late"] if maximize_late else [])
+        (after `retitle_ms`, 300 ms by default). With `log_resizes`, every size the app takes
+        is logged for resizes(title). With `x11`, the app runs through Xwayland (the Sandbox
+        needs xwayland=True)."""
+        args = [str(self.testwindow), app_id, first_title or title, "%dx%d" % size] + (["fixed"] if fixed else []) + (["dialog"] if dialog else []) + (["frameless"] if frameless else []) + (["maximized"] if maximized else []) + (["maximize-late"] if maximize_late else []) + (["log-resizes"] if log_resizes else [])
         if first_title:
             args.append("retitle=" + title)
         if retitle_ms:
             args.append("retitle-ms=%d" % retitle_ms)
-        p = subprocess.Popen(args, env=self._env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        env = self._env()
+        if x11:
+            if not self.xwayland:
+                raise SandboxError("x11=True needs Sandbox(xwayland=True)")
+            env.update({"QT_QPA_PLATFORM": "xcb", "DISPLAY": self.x11_display})
+        stderr = subprocess.DEVNULL
+        if log_resizes:
+            path = self.root / ("app-%s.log" % uuid.uuid4().hex[:8])
+            self._app_logs[title] = path
+            stderr = open(path, "w")
+        p = subprocess.Popen(args, env=env, stdout=subprocess.DEVNULL, stderr=stderr)
+        if log_resizes:
+            stderr.close()
         self.clients.append(p)
         self.wait(lambda: self.window(title) is not None or (first_title and self.window(first_title) is not None), 10, "window " + title)
         self.settle(settle)
@@ -441,6 +510,74 @@ class Sandbox:
     def activate(self, title):
         self.probe("workspace.activeWindow = win(%s); return 1" % json.dumps(title))
         self.settle(0.2)
+
+    def resizes(self, title):
+        """The sizes the app's window took since it started, in order: (width, height) of its
+        client area, without the title bar. The app needs open_app(..., log_resizes=True)."""
+        text = self._app_logs[title].read_text(errors="replace")
+        return [(int(m.group(1)), int(m.group(2)))
+                for m in re.finditer(r"^RESIZE (\d+) (\d+)$", text, re.M)]
+
+    def double_click_titlebar(self, title):
+        """Double-click a window's title bar (KWin's default: maximize or restore), at titlebar()."""
+        p = self.pointer
+        p.move(*titlebar(self.window(title)))
+        time.sleep(0.1)
+        for _ in range(2):
+            p.button(True)
+            time.sleep(0.03)
+            p.button(False)
+            time.sleep(0.06)
+
+    def fast_drag(self, start, end):
+        """Press at `start`, jump to `end` in a single pointer motion, release: a drag faster
+        than KWin's border snapping can hold a maximized window in place."""
+        p = self.pointer
+        p.move(*start)
+        time.sleep(0.05)
+        p.button(True)
+        time.sleep(0.05)
+        p.move(*end)
+        time.sleep(0.2)
+        p.button(False)
+        time.sleep(0.5)
+
+    def meta_drag(self, start, end):
+        """Hold Meta, press at `start`, jump to `end` at once, release: KWin's move from anywhere
+        in the window, which starts on the press. The jump follows the press without a pause, so
+        that KWin handles both before a script's deferred call runs."""
+        p = self.pointer
+        p.move(*start)
+        time.sleep(0.05)
+        p.key(True, KEY_LEFTMETA)
+        time.sleep(0.05)
+        p.button(True)
+        p.move(*end)
+        time.sleep(0.2)
+        p.button(False)
+        time.sleep(0.05)
+        p.key(False, KEY_LEFTMETA)
+        time.sleep(0.5)
+
+    def meta_resize(self, start, end, steps=15, step_ms=16):
+        """Hold Meta, press the right button at `start`, glide to `end`, release: KWin's resize
+        from anywhere in the window (Meta + right button), by the corner or side of the window's
+        third that `start` is in."""
+        p = self.pointer
+        p.move(*start)
+        time.sleep(0.05)
+        p.key(True, KEY_LEFTMETA)
+        time.sleep(0.05)
+        p.button(True, BTN_RIGHT)
+        time.sleep(0.05)
+        for i in range(1, steps + 1):
+            p.move(start[0] + (end[0] - start[0]) * i / steps, start[1] + (end[1] - start[1]) * i / steps)
+            time.sleep(step_ms / 1000)
+        time.sleep(0.2)
+        p.button(False, BTN_RIGHT)
+        time.sleep(0.05)
+        p.key(False, KEY_LEFTMETA)
+        time.sleep(0.5)
 
     def drag(self, start, end, steps=15, step_ms=16):
         """Press at `start`, glide to `end`, release."""

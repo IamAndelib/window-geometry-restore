@@ -19,7 +19,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from sandbox import Sandbox  # noqa: E402
+from sandbox import LOG_PREFIX, PKG_ID, Sandbox, titlebar  # noqa: E402
 
 KEEP = False
 
@@ -49,11 +49,6 @@ def sandbox(**kw):
         yield sb
         errors = sb.script_errors()
         check(not errors, "the script logged errors: %s" % errors[:5])
-
-
-def titlebar(w):
-    x, y, width, _ = rect(w)
-    return (x + width / 2, y + 12)
 
 
 def logged(lines, text):
@@ -516,20 +511,26 @@ def s_quick_tiled_window_on_unplugged_monitor():
         check(w["tile"] and w["tile"]["quick"] and abs(w["tile"]["rel"]["w"] - 0.65) < 0.01, "left tile at 65%%: %s" % w["tile"])
 
 
+def tile_left_maximize_and_close(sb):
+    """Alpha at 300,200 1000x650, quick-tiled left, maximized (KWin untiles it), closed."""
+    a = sb.open_app("org.example.alpha", "Alpha")
+    sb.set_geometry("Alpha", 300, 200, 1000, 650)
+    sb.activate("Alpha")
+    sb.probe("workspace.slotWindowQuickTileLeft(); return 1")
+    sb.settle(0.4)
+    sb.probe("win('Alpha').setMaximize(true, true); return 1")
+    sb.settle(0.5)
+    w = sb.window("Alpha")
+    check(w["maximized"] == 3 and w["tile"] is None, "precondition: KWin untiled it to maximize it: %s" % w)
+    a.close()
+
+
 def s_tiled_then_maximized():
-    """Tiled, then maximized (KWin untiles it), then closed: it reopens maximized, not tiled,
-    and unmaximizing gives back its geometry from before it was tiled."""
-    with sandbox(outputs=1) as sb:
-        a = sb.open_app("org.example.alpha", "Alpha")
-        sb.set_geometry("Alpha", 300, 200, 1000, 650)
-        sb.activate("Alpha")
-        sb.probe("workspace.slotWindowQuickTileLeft(); return 1")
-        sb.settle(0.4)
-        sb.probe("win('Alpha').setMaximize(true, true); return 1")
-        sb.settle(0.5)
-        w = sb.window("Alpha")
-        check(w["maximized"] == 3 and w["tile"] is None, "precondition: KWin untiled it to maximize it: %s" % w)
-        a.close()
+    """Tiled, then maximized (KWin untiles it), then closed, with "back to the tile after a
+    maximize" off: it reopens maximized, not tiled, and unmaximizing gives back its geometry
+    from before it was tiled."""
+    with sandbox(outputs=1, script_config={"restoreMaximizedTile": "false"}) as sb:
+        tile_left_maximize_and_close(sb)
         sb.open_app("org.example.alpha", "Alpha")
         sb.settle(0.5)
         w = sb.window("Alpha")
@@ -537,6 +538,380 @@ def s_tiled_then_maximized():
         sb.probe("win('Alpha').setMaximize(false, false); return 1")
         sb.settle(0.6)
         check(rect(sb.window("Alpha")) == (300, 200, 1000, 650), "normal geometry: %s" % (rect(sb.window("Alpha")),))
+
+
+def s_maximized_from_tile_relaunch():
+    """Tiled, then maximized, then closed: it reopens maximized, and unmaximizing puts it back
+    into its tile; taken out of the tile, it gets back its geometry from before it was tiled."""
+    with sandbox(outputs=1) as sb:
+        tile_left_maximize_and_close(sb)
+        saved = sb.saved()["apps"]["org.example.alpha"]["w"][0]
+        check(saved.get("max") == 3 and saved.get("mt", {}).get("k") == "q" and saved["mt"].get("i") == 0,
+              "saved maximized with the tile behind it: %s" % saved)
+        sb.open_app("org.example.alpha", "Alpha")
+        sb.settle(0.5)
+        w = sb.window("Alpha")
+        check(w["tile"] is None and w["maximized"] == 3, "maximized: %s" % w)
+        sb.probe("win('Alpha').setMaximize(false, false); return 1")
+        sb.settle(0.6)
+        w = sb.window("Alpha")
+        check(w["tile"] and w["tile"]["quick"] and rect(w) == (0, 0, 960, 1080), "back in its left tile: %s" % w)
+        # Out of the tile without a drag: KWin's restore geometry is the floating one.
+        sb.probe("var x = win('Alpha'); x.tile.unmanage(x); return 1")
+        sb.settle(0.6)
+        check(rect(sb.window("Alpha")) == (300, 200, 1000, 650), "floating geometry: %s" % (rect(sb.window("Alpha")),))
+
+
+# ---- back to the tile after a maximize ---------------------------------------------
+# Sizes the app takes (Sandbox.resizes) are client sizes: the frame minus Breeze's 36 px title
+# bar. Alpha floats at 300,200 1000x650 (client 1000x614); the left quick tile is 0,0 960x1080
+# (client 960x1044); maximized, it is 1920x1044.
+
+FLOATING = (300, 200, 1000, 650)
+FLOATING_SIZE = (1000, 614)
+LEFT_TILE = (0, 0, 960, 1080)
+TILE_SIZE = (960, 1044)
+MAXIMIZED_SIZE = (1920, 1044)
+
+
+def client_size(r):
+    """The app's size for a frame rect."""
+    return (round(r[2]), round(r[3]) - 36)
+
+
+def wait_logged(sb, text, timeout=3):
+    """Wait for the script to log `text`. Lines logged before the previous script_log() call
+    don't count."""
+    seen = []
+
+    def found():
+        seen.extend(sb.script_log())
+        return logged(seen, text)
+    sb.wait(found, timeout, "the script to log %r" % text)
+
+
+def maximize_by_double_click(sb, title, swap=True):
+    """Double-click the title bar of a tiled window: KWin maximizes it and drops the tile. With
+    `swap`, waits for the script to make the tile the restore target (Wayland windows only)."""
+    sb.script_log()
+    sb.double_click_titlebar(title)
+    sb.wait(lambda: sb.window(title)["maximized"] == 3, 3, "the maximize of " + title)
+    if swap:
+        wait_logged(sb, "restore target is its tile while maximized")
+    sb.settle(0.3)
+    w = sb.window(title)
+    check(w["maximized"] == 3 and w["tile"] is None, "precondition: KWin maximized it out of its tile: %s" % w)
+
+
+def alpha_in_left_tile(sb, x11=False):
+    """Alpha at its floating geometry, quick-tiled left (Meta+Left), logging its sizes."""
+    a = sb.open_app("org.example.alpha", "Alpha", log_resizes=True, x11=x11)
+    sb.set_geometry("Alpha", *FLOATING)
+    sb.activate("Alpha")
+    sb.probe("workspace.slotWindowQuickTileLeft(); return 1")
+    sb.settle(0.5)
+    w = sb.window("Alpha")
+    check(w["tile"] and w["tile"]["quick"] and rect(w) == LEFT_TILE, "precondition: in the left tile: %s" % w)
+    return a
+
+
+def restored_into(sb, title, before, tile_rect, what):
+    """The window, back in a tile at `tile_rect`, took that tile's size only from the restore on:
+    never its floating size. `before`: the count of its sizes before the restore."""
+    sb.wait(lambda: sb.window(title)["tile"] is not None, 3, "%s: %s back in a tile" % (what, title))
+    sb.settle(0.4)
+    w = sb.window(title)
+    sizes = sb.resizes(title)[before:]
+    check(w["maximized"] == 0 and rect(w) == tile_rect, "%s: back in the tile at %s: %s" % (what, tile_rect, w))
+    check(sizes and sizes[-1] == client_size(tile_rect), "%s: the app ends at the tile's size: %s" % (what, sizes))
+    check(FLOATING_SIZE not in sizes, "%s: no frame at the floating size: %s" % (what, sizes))
+    return sizes
+
+
+def dragged_out_floating(sb, title, to=(900, 500)):
+    """Drag a tiled window out of its tile: it gets its floating size back. Returns the sizes the
+    app took from the drag on."""
+    before = len(sb.resizes(title))
+    sb.drag(titlebar(sb.window(title)), to)
+    sb.settle(0.4)
+    w = sb.window(title)
+    sizes = sb.resizes(title)[before:]
+    check(w["tile"] is None and w["maximized"] == 0 and rect(w)[2:] == FLOATING[2:],
+          "dragged out of the tile at its floating size: %s" % w)
+    check(sizes and sizes[-1] == FLOATING_SIZE, "the app ends at the floating size after the drag out: %s" % sizes)
+    return sizes
+
+
+def s_max_from_tile_double_click():
+    """Quick-tiled left, maximized and restored by title-bar double-clicks: back in the left
+    tile, and the app never gets its floating size on the way; then a drag out of the tile gives
+    the floating size."""
+    with sandbox(outputs=1) as sb:
+        alpha_in_left_tile(sb)
+        maximize_by_double_click(sb, "Alpha")
+        before = len(sb.resizes("Alpha"))
+        sb.double_click_titlebar("Alpha")
+        restored_into(sb, "Alpha", before, LEFT_TILE, "double-click restore")
+        dragged_out_floating(sb, "Alpha")
+
+
+def s_max_from_tile_shortcut():
+    """Quick-tiled left, maximized and restored by KWin's maximize shortcut: back in the left
+    tile, never at its floating size."""
+    with sandbox(outputs=1) as sb:
+        alpha_in_left_tile(sb)
+        sb.script_log()
+        sb.probe("workspace.slotWindowMaximize(); return 1")
+        sb.wait(lambda: sb.window("Alpha")["maximized"] == 3, 3, "the maximize")
+        wait_logged(sb, "restore target is its tile while maximized")
+        sb.settle(0.3)
+        before = len(sb.resizes("Alpha"))
+        sb.probe("workspace.slotWindowMaximize(); return 1")
+        restored_into(sb, "Alpha", before, LEFT_TILE, "shortcut restore")
+
+
+def dragged_down_floating(sb, how, start=None):
+    """Alpha maximized from the left tile, dragged 300 px right and 400 px down by
+    `how(start, end)`, from `start` (its title bar by default): it comes out at its floating
+    size, never at the tile's size, never maximized again."""
+    alpha_in_left_tile(sb)
+    maximize_by_double_click(sb, "Alpha")
+    before = len(sb.resizes("Alpha"))
+    start = start or titlebar(sb.window("Alpha"))
+    how(start, (start[0] + 300, start[1] + 400))
+    sb.settle(0.5)
+    w = sb.window("Alpha")
+    sizes = sb.resizes("Alpha")[before:]
+    check(w["maximized"] == 0 and w["tile"] is None and rect(w)[2:] == FLOATING[2:],
+          "out of the maximize at its floating size, not tiled: %s" % w)
+    check(sizes and sizes[-1] == FLOATING_SIZE, "the app ends at the floating size: %s" % sizes)
+    check(not any(s[0] == TILE_SIZE[0] for s in sizes), "no frame at the tile's width: %s" % sizes)
+    check(MAXIMIZED_SIZE not in sizes, "never maximized again: %s" % sizes)
+    return sizes
+
+
+def s_max_from_tile_drag_down():
+    """Maximized from the left tile, dragged down off the top (a gentle drag): out at the
+    floating size, as KWin does for any maximized window."""
+    with sandbox(outputs=1) as sb:
+        dragged_down_floating(sb, sb.drag)
+
+
+def s_max_from_tile_fast_drag_down():
+    """As s_max_from_tile_drag_down, with a fast drag: KWin takes the window out of the maximize
+    in the event that starts the move, before the script's swap back."""
+    with sandbox(outputs=1) as sb:
+        dragged_down_floating(sb, sb.fast_drag)
+
+
+def s_max_from_tile_meta_drag_down():
+    """As s_max_from_tile_drag_down, with a Meta+drag from inside the window, which starts the
+    move on the press."""
+    with sandbox(outputs=1) as sb:
+        dragged_down_floating(sb, sb.meta_drag, start=(960, 540))
+
+
+def s_max_from_custom_tile():
+    """In the middle column of KWin's default Meta+T layout (padding 4), maximized and restored
+    by title-bar double-clicks: back in that tile, never at its floating size."""
+    with sandbox(outputs=1) as sb:
+        sb.open_app("org.example.alpha", "Alpha", log_resizes=True)
+        sb.set_geometry("Alpha", *FLOATING)
+        sb.probe("var w = win('Alpha'); workspace.rootTile(w.output, workspace.currentDesktop).tiles[1].manage(w); return 1")
+        sb.settle(0.5)
+        w = sb.window("Alpha")
+        check(w["tile"] and not w["tile"]["quick"] and w["tile"]["rel"]["x"] == 0.25, "precondition: in the middle column: %s" % w)
+        tile_rect = tuple(round(v) for v in rect(w))
+        sb.activate("Alpha")
+        maximize_by_double_click(sb, "Alpha")
+        before = len(sb.resizes("Alpha"))
+        sb.double_click_titlebar("Alpha")
+        restored_into(sb, "Alpha", before, tile_rect, "double-click restore")
+        w = sb.window("Alpha")
+        check(not w["tile"]["quick"] and w["tile"]["rel"]["x"] == 0.25, "the middle column: %s" % w["tile"])
+
+
+def close_maximized_from_left_tile(sb):
+    """Alpha quick-tiled left, maximized by a double-click, closed; the tile saved behind it."""
+    a = alpha_in_left_tile(sb)
+    maximize_by_double_click(sb, "Alpha")
+    a.close()
+    saved = sb.saved()["apps"]["org.example.alpha"]["w"][0]
+    check(saved.get("max") == 3 and saved.get("mt", {}).get("k") == "q", "precondition: saved maximized from the tile: %s" % saved)
+
+
+def s_max_from_tile_relaunch():
+    """Closed maximized from the left tile, reopened: maximized; a double-click restore puts it
+    into the left tile, never at its floating size; a drag out gives the floating size."""
+    with sandbox(outputs=1) as sb:
+        close_maximized_from_left_tile(sb)
+        sb.script_log()
+        sb.open_app("org.example.alpha", "Alpha", log_resizes=True)
+        sb.wait(lambda: sb.window("Alpha")["maximized"] == 3, 3, "the maximize of the reopened window")
+        wait_logged(sb, "restore target is its tile while maximized")
+        sb.settle(0.3)
+        check(sb.window("Alpha")["tile"] is None, "maximized out of the tile: %s" % sb.window("Alpha"))
+        before = len(sb.resizes("Alpha"))
+        sb.double_click_titlebar("Alpha")
+        restored_into(sb, "Alpha", before, LEFT_TILE, "double-click restore after a relaunch")
+        dragged_out_floating(sb, "Alpha")
+
+
+def s_max_from_tile_relaunch_no_tile_frame():
+    """Closed maximized from the left tile, reopened: the script tiles the window, then maximizes
+    it from a later event. The app's sizes from the start show no frame at the tile's size
+    before the maximized one."""
+    with sandbox(outputs=1) as sb:
+        close_maximized_from_left_tile(sb)
+        sb.script_log()
+        sb.open_app("org.example.alpha", "Alpha", log_resizes=True)
+        sb.wait(lambda: sb.window("Alpha")["maximized"] == 3, 3, "the maximize of the reopened window")
+        # Maximized from the tile, not straight from the save.
+        wait_logged(sb, "restore target is its tile while maximized")
+        sb.settle(0.3)
+        sizes = sb.resizes("Alpha")
+        check(MAXIMIZED_SIZE in sizes and sizes[-1] == MAXIMIZED_SIZE, "the app ends maximized: %s" % sizes)
+        check(TILE_SIZE not in sizes[:sizes.index(MAXIMIZED_SIZE)], "no frame at the tile's size before the maximize: %s" % sizes)
+
+
+def s_max_from_tile_then_meta_right():
+    """Maximized from the left tile, then Meta+Right: in the right tile, never at the floating
+    size; a drag out of it gives the floating size (the script gives KWin back the floating
+    geometry before the app acknowledges the tile)."""
+    with sandbox(outputs=1) as sb:
+        alpha_in_left_tile(sb)
+        maximize_by_double_click(sb, "Alpha")
+        before = len(sb.resizes("Alpha"))
+        sb.probe("workspace.slotWindowQuickTileRight(); return 1")
+        restored_into(sb, "Alpha", before, (960, 0, 960, 1080), "Meta+Right")
+        check(sb.window("Alpha")["tile"]["rel"]["x"] == 0.5, "the right tile: %s" % sb.window("Alpha")["tile"])
+        dragged_out_floating(sb, "Alpha", to=(1400, 500))
+
+
+def s_max_from_tile_setting_off():
+    """With "back to the tile after a maximize" off, a window maximized from the left tile is
+    restored floating, as KWin does."""
+    with sandbox(outputs=1, script_config={"restoreMaximizedTile": "false"}) as sb:
+        alpha_in_left_tile(sb)
+        maximize_by_double_click(sb, "Alpha", swap=False)
+        before = len(sb.resizes("Alpha"))
+        sb.double_click_titlebar("Alpha")
+        sb.wait(lambda: sb.window("Alpha")["maximized"] == 0, 3, "the restore")
+        sb.settle(0.8)
+        w = sb.window("Alpha")
+        sizes = sb.resizes("Alpha")[before:]
+        check(w["tile"] is None and rect(w) == FLOATING, "restored floating: %s" % w)
+        check(sizes and sizes[-1] == FLOATING_SIZE, "the app ends at the floating size: %s" % sizes)
+
+
+def s_max_from_tile_x11():
+    """An X11 app (through Xwayland), maximized from the left tile: a double-click restore puts
+    it back into the tile (one frame at the floating size first is the accepted cost on X11);
+    maximized from the tile again and dragged down, it comes out at its floating size."""
+    with sandbox(outputs=1, xwayland=True) as sb:
+        alpha_in_left_tile(sb, x11=True)
+        maximize_by_double_click(sb, "Alpha", swap=False)
+        before = len(sb.resizes("Alpha"))
+        sb.double_click_titlebar("Alpha")
+        sb.wait(lambda: sb.window("Alpha")["tile"] is not None, 3, "Alpha back in a tile")
+        sb.settle(0.5)
+        w = sb.window("Alpha")
+        sizes = sb.resizes("Alpha")[before:]
+        check(w["maximized"] == 0 and rect(w) == LEFT_TILE, "back in the left tile: %s" % w)
+        check(sizes and sizes[-1] == TILE_SIZE, "the app ends at the tile's size: %s" % sizes)
+        check(all(s in (FLOATING_SIZE, TILE_SIZE) for s in sizes), "only the floating and the tile's size: %s" % sizes)
+        maximize_by_double_click(sb, "Alpha", swap=False)
+        before = len(sb.resizes("Alpha"))
+        sb.drag(titlebar(sb.window("Alpha")), (1260, 412))
+        sb.settle(0.5)
+        w = sb.window("Alpha")
+        sizes = sb.resizes("Alpha")[before:]
+        check(w["maximized"] == 0 and w["tile"] is None and rect(w)[2:] == FLOATING[2:],
+              "dragged down at its floating size, not tiled: %s" % w)
+        check(sizes and sizes[-1] == FLOATING_SIZE, "the app ends at the floating size: %s" % sizes)
+        check(TILE_SIZE not in sizes and MAXIMIZED_SIZE not in sizes, "no frame at the tile's size, never maximized again: %s" % sizes)
+
+
+def s_max_from_tile_resize_corner():
+    """Maximized from the left tile, then resized by a corner (Meta + right button near the
+    bottom right): KWin takes it out of the maximize at the user's size, and it stays there,
+    not put back into the tile."""
+    with sandbox(outputs=1) as sb:
+        alpha_in_left_tile(sb)
+        maximize_by_double_click(sb, "Alpha")
+        before = len(sb.resizes("Alpha"))
+        sb.meta_resize((1800, 1000), (1500, 800))
+        sb.settle(1.0)
+        w = sb.window("Alpha")
+        sizes = sb.resizes("Alpha")[before:]
+        check(w["maximized"] == 0 and w["tile"] is None, "out of the maximize, not tiled: %s" % w)
+        check(near(rect(w), (0, 0, 1620, 880), tol=4), "at the user's size: %s" % w)
+        check(sizes and near(sizes[-1], client_size(rect(w)), tol=1), "the app ends at the user's size: %s" % sizes)
+        check(TILE_SIZE not in sizes and FLOATING_SIZE not in sizes, "never at the tile's or the floating size: %s" % sizes)
+
+
+def s_max_from_tile_unload_survives():
+    """Maximized from the left tile, then the script is unloaded (unticked in System Settings):
+    KWin keeps running, and the window's restore target is floating again. Loaded again, the
+    script adopts the window, and a double-click restore gives the floating geometry, as KWin
+    does. KWin deletes a script's `KWin` object before the script's own item, so its unload
+    must not read it. The script's log is checked up to the unload only: KWin keeps an unloaded
+    script's leftover connections until the next login."""
+    with Sandbox(keep=KEEP, outputs=1) as sb:
+        alpha_in_left_tile(sb)
+        maximize_by_double_click(sb, "Alpha")
+        errors = sb.script_errors()
+        check(not errors, "the script logged errors before the unload: %s" % errors[:5])
+        sb.script_log()
+        sb.qdbus("org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting.unloadScript", PKG_ID)
+        sb.settle(1.5)
+        check(sb.kwin.poll() is None, "KWin survives the unload (exit code %s)" % sb.kwin.poll())
+        check(sb.probe("return workspace.screens.length")["result"] == 1, "KWin answers a probe after the unload")
+        check(logged(sb.script_log(), "let go of while maximized from a tile, restore target back to floating"),
+              "the floating restore target put back as the script let go")
+        w = sb.window("Alpha")
+        check(w["maximized"] == 3 and w["tile"] is None, "still maximized: %s" % w)
+        loads = sb.log_text().count(LOG_PREFIX + "loaded ")
+        sb.qdbus("org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting.start")
+        sb.wait(lambda: sb.log_text().count(LOG_PREFIX + "loaded ") > loads, 10, "the script to load again")
+        sb.settle(0.5)
+        before = len(sb.resizes("Alpha"))
+        sb.double_click_titlebar("Alpha")
+        sb.wait(lambda: sb.window("Alpha")["maximized"] == 0, 3, "the restore")
+        sb.settle(0.8)
+        w = sb.window("Alpha")
+        sizes = sb.resizes("Alpha")[before:]
+        check(sb.kwin.poll() is None, "KWin still running")
+        check(w["tile"] is None and rect(w) == FLOATING, "restored floating, as KWin does: %s" % w)
+        check(sizes == [FLOATING_SIZE], "the app gets the floating size only: %s" % sizes)
+
+
+def s_max_from_tile_restore_after_monitor_move():
+    """Maximized from the left tile, sent to the other monitor (Window to Next Screen): it can't
+    go back into the tile there, so KWin's restore target is made floating at once. A double-click
+    restore is then KWin's own: the floating geometry on that monitor, with no frame at the
+    tile's size first."""
+    with sandbox(outputs=2) as sb:
+        alpha_in_left_tile(sb)
+        maximize_by_double_click(sb, "Alpha")
+        first, second = sb.screens()[:2]
+        sb.script_log()
+        sb.probe("workspace.slotWindowToNextScreen(); return 1")
+        wait_logged(sb, "falls back to its floating geometry on restore")
+        sb.settle(0.6)
+        w = sb.window("Alpha")
+        check(w["maximized"] == 3 and w["output"] == second["name"], "precondition: maximized on the other monitor: %s" % w)
+        before = len(sb.resizes("Alpha"))
+        sb.double_click_titlebar("Alpha")
+        sb.wait(lambda: sb.window("Alpha")["maximized"] == 0, 3, "the restore")
+        sb.settle(1.0)
+        w = sb.window("Alpha")
+        sizes = sb.resizes("Alpha")[before:]
+        x = second["geo"]["x"] + FLOATING[0] - first["geo"]["x"]
+        check(w["tile"] is None and rect(w) == (x, FLOATING[1], FLOATING[2], FLOATING[3]),
+              "floating at the same place on the other monitor: %s" % w)
+        check(TILE_SIZE not in sizes, "no frame at the tile's size: %s" % sizes)
+        check(sizes == [FLOATING_SIZE], "the app gets the floating size only: %s" % sizes)
 
 
 def s_logout_with_tiles():
@@ -1433,6 +1808,21 @@ SCENARIOS = [
     s_tiled_sent_to_other_monitor,
     s_quick_tiled_window_on_unplugged_monitor,
     s_tiled_then_maximized,
+    s_maximized_from_tile_relaunch,
+    s_max_from_tile_double_click,
+    s_max_from_tile_shortcut,
+    s_max_from_tile_drag_down,
+    s_max_from_tile_fast_drag_down,
+    s_max_from_tile_meta_drag_down,
+    s_max_from_custom_tile,
+    s_max_from_tile_relaunch,
+    s_max_from_tile_relaunch_no_tile_frame,
+    s_max_from_tile_then_meta_right,
+    s_max_from_tile_setting_off,
+    s_max_from_tile_x11,
+    s_max_from_tile_resize_corner,
+    s_max_from_tile_unload_survives,
+    s_max_from_tile_restore_after_monitor_move,
     s_logout_with_tiles,
     s_tile_on_desktop_not_shown,
     s_desktops_are_independent,

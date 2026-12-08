@@ -31,9 +31,21 @@ interface KTile {
     readonly tiles: KTile[]
     readonly parent: KTile | null
     relativeGeometry: KRect
+    /** Global, without the padding: within the maximize area since KWin 6.7, the output's full
+     *  geometry before (Tile::absoluteGeometry). */
+    readonly absoluteGeometry: KRect
+    /** Kept around a window in the tile: in full against the screen's edges, half between tiles.
+     *  0 for quick tiles (QuickRootTile), the layout's (4 by default) for custom tiles. */
+    readonly padding: number
     readonly windows: KWindow[]
     /** Custom (Meta+T) tiles only: quick tiles have none. */
     readonly layoutDirection?: number
+    /** Tile::setRelativeGeometry emits it (a split moved, KWin's quick-split reset); in KWin
+     *  6.4 to 6.8. */
+    readonly absoluteGeometryChanged: KSignal
+    /** The `tiles` list changed: Tile::removeChild emits it as a custom tile is removed
+     *  (CustomTile::remove). A tile's `destroyed` isn't given to QML. */
+    readonly childTilesChanged: KSignal
     manage(window: KWindow): boolean
     unmanage(window: KWindow): boolean
 }
@@ -44,7 +56,8 @@ interface KTileManager {
 
 /** The window signals the script connects to. */
 type KWindowSignal = 'interactiveMoveResizeStarted' | 'frameGeometryChanged' | 'tileChanged' |
-    'desktopsChanged' | 'outputChanged' | 'desktopFileNameChanged' | 'captionChanged' | 'activeChanged'
+    'desktopsChanged' | 'outputChanged' | 'desktopFileNameChanged' | 'captionChanged' | 'activeChanged' |
+    'maximizedAboutToChange' | 'maximizedChanged' | 'interactiveMoveResizeFinished'
 
 interface KWindow {
     readonly internalId: string
@@ -99,6 +112,16 @@ interface KWindow {
     readonly desktopFileNameChanged: KSignal
     readonly captionChanged: KSignal
     readonly activeChanged: KSignal
+    /** Emitted by KWin's maximize() with the requested mode (a number), before it changes
+     *  anything: a maximized window still has its tile then. Handler: (mode: number). */
+    readonly maximizedAboutToChange: KSignal
+    /** maximizeMode changed: the app confirmed (Wayland), or at once (X11). */
+    readonly maximizedChanged: KSignal
+    readonly interactiveMoveResizeFinished: KSignal
+    /** QML's toString for a QObject (no Window class defines one): "<C++ class>(0x<address>)",
+     *  "KWin::X11Window(0x...)" for an X11 (XWayland) window, "KWin::XdgToplevelWindow(0x...)" for a
+     *  Wayland one. */
+    toString(): string
 }
 
 /** KWin's quick-tile actions, in the order KWin creates the quick tiles (see Engine). */

@@ -22,10 +22,12 @@
 //           f: { x, y, w, h, o }  pre-tile (floating) geometry, same shape as the save's own,
 //           max: KWin's maximize mode (1 vertical, 2 horizontal, 3 both; only when maximized
 //                at close; x/y/w/h are then the normal geometry to return to),
+//           mt: the tile it was in before it was maximized (only when maximized at close, from a
+//               tile), same shape as t; the window goes back to it, not to the geometry,
 //           ct: close time (ms, increasing in close order; closeRanks),
 //           fr: 1 if KWin drew a title bar on it, 0 if not (unknown when missing; framedUnlike) }
 // Runtime saves (makeSave) use long names, never mutated: caption, x, y, width, height,
-// output { x, y, serial, name }, tile { kind, index | path, rel }, free, maximized (0-3), closedAt,
+// output { x, y, serial, name }, tile { kind, index | path, rel }, free, maximized (0-3), maxTile, closedAt,
 // framed (true, false or null), closedOn (runtime only, not saved).
 // v1 blobs (which also stored desktop/activities/state flags) decode fine; those fields are
 // ignored.
@@ -44,6 +46,9 @@ var MAX_TILE_DEPTH = 32
 var CAPTION_FALLBACK = 80
 var BURST_MS = 1500
 var RESTORE_TIMEOUT_MS = 10000
+// A window saved maximized waits this long for focus to go into its quick tile, then is maximized
+// without it: KWin normally activates a new window in the same event, so this covers a slow one.
+var MAXIMIZE_TILE_WAIT_MS = 1000
 // A window renamed this soon after opening, untouched, teaches how its app opens (observed:
 // ~0.8 s; a user navigating a browser tab takes longer). A predicted window that isn't renamed
 // within PREDICTION_MS was mispredicted: then it is no longer fresh, so it only changes app.
@@ -388,6 +393,7 @@ function makeSave(fields) {
         tile: fields.tile || null,
         free: fields.free || null,
         maximized: fields.maximized || 0,
+        maxTile: fields.maxTile || null,
         closedAt: fields.closedAt || 0,
         framed: typeof fields.framed === 'boolean' ? fields.framed : null,
         closedOn: fields.closedOn || ''
@@ -520,6 +526,7 @@ function encodeSave(s) {
     if (s.tile) out.t = encodeTile(s.tile)
     if (s.free) out.f = { x: s.free.x, y: s.free.y, w: s.free.width, h: s.free.height, o: encodeOutput(s.free.output) }
     if (s.maximized) out.max = s.maximized
+    if (s.maxTile) out.mt = encodeTile(s.maxTile)
     if (s.closedAt) out.ct = s.closedAt
     if (s.framed !== null) out.fr = s.framed ? 1 : 0
     return out
@@ -539,6 +546,7 @@ function decodeSave(s) {
     fields.tile = tile
     fields.free = tile ? decodeGeometry(s.f) : null
     fields.maximized = isIndex(s.max, 4) ? s.max : 0
+    fields.maxTile = decodeTile(s.mt)
     // A time a Date can hold, so later closes still count up from it (main.qml followSavedCloses).
     var ct = numberOr(s.ct, 0)
     fields.closedAt = ct > 0 && ct <= MAX_TIME ? Math.floor(ct) : 0

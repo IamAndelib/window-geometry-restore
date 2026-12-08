@@ -5,6 +5,7 @@ declare var storeKey: string
 declare var defaultExcluded: string
 declare var debugMode: boolean
 declare var restoreTiles: boolean
+declare var restoreMaximizedTile: boolean
 declare var perDesktop: boolean
 declare var excluded: ExclusionList
 declare var reported: Record<string, boolean>
@@ -16,6 +17,9 @@ declare var live: Record<string, Group>
 declare var tracked: Record<string, Entry>
 declare var retries: Retry[]
 declare var handoffs: Handoff[]
+declare var swapBacks: SwapBack[]
+/** Set as the script is unloaded (main.qml shutdown): KWin's `KWin` object is gone by then. */
+declare var stopping: boolean
 
 /** QML's console: console.warn goes to KWin's log (the journal). */
 declare var console: { warn(...args: unknown[]): void }
@@ -40,6 +44,8 @@ declare var Qt: {
     rect(x: number, y: number, width: number, height: number): KRect
     point(x: number, y: number): KPoint
     createQmlObject(qml: string, parent: object): any
+    /** Calls `fn` once the event loop is next idle; a function passed again before then runs once. */
+    callLater(fn: () => void): void
 }
 declare var StandardPaths: {
     readonly GenericConfigLocation: number

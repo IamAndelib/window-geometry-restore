@@ -10,7 +10,7 @@
         "Description": "Reopens app windows where you left them: position, size and tile.",
         "Icon": "preferences-desktop-virtual",
         "Id": "windowgeometryrestore",
-        "Version": "1.4.7",
+        "Version": "1.5.0",
         "License": "GPLv3",
         "Website": "https://github.com/IamAndelib/window-geometry-restore"
     },
