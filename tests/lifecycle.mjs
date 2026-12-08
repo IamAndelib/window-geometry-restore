@@ -51,7 +51,7 @@ const REQUIRED_FUNCTIONS = [
     'canPlace', 'fitLength', 'targetFor', 'rectEquals', 'dropRetries', 'setGeometry', 'notePlacement', 'moveOntoOutput', 'applySave', 'applyMaximized', 'reapplyProvisional',
     'percentText', 'rootTileFor', 'isTileAt', 'findCustomTile', 'quickRootFor', 'planTile', 'startTile', 'quickTileWhenActive',
     'restoreQuickSplit', 'cancelPendingTile', 'dropPendingTile', 'maximizeAfterTile',
-    'isX11Window', 'tileAreaOf', 'otherQuickTileHeld', 'maxTileUsable', 'onMaximizeAboutToChange', 'setMaxTileAside',
+    'isX11Window', 'tileAreaOf', 'tileOutputOf', 'otherQuickTileHeld', 'maxTileUsable', 'onMaximizeAboutToChange', 'setMaxTileAside',
     'watchMaxTile', 'unwatchMaxTile', 'dropMaxTile', 'onMaxTileGeometryChanged', 'onMaxTileLeft', 'onMaximizedChanged', 'swapToTile',
     'swapRestoreTarget', 'swapToFloating', 'retileAfterRestore', 'repairTileRestore', 'fallBackFromTile', 'startSwapBack', 'runSwapBacks',
     'pointerOnTopEdge', 'onMoveResizeFinished', 'releaseMaxTile', 'releaseMaxTiles',
@@ -5927,6 +5927,35 @@ test('reopened into a quick tile on another monitor, not active: moved there at 
     assert.deepEqual(w._restoreGeometry, { x: 2100, y: 200, width: 1000, height: 700 })
 })
 
+test('reopened maximized from a custom tile on another monitor: the tile stays noted once the app commits there', () => {
+    const rt = buildRuntime()
+    const layout = makeCustomRoot(outputs[1])
+    fakeWorkspace._customRoots.set(outputs[1], layout)
+    const tile = layout.tiles[1].tiles[0]
+    const w0 = makeWindow({ cls: 'app', caption: 'Doc', x: 2100, y: 100, width: 900, height: 600, outputIndex: 1 })
+    rt.trackWindow(w0)
+    w0._tileTo(tile)
+    w0.setMaximize(true, true)
+    rt.flushLater()
+    w0.emitClosed()
+    // KWin opens it on the other monitor; on Wayland its output changes once the app commits.
+    const w = makeWindow({ cls: 'app', caption: 'Doc', x: 40, y: 40, width: 640, height: 480 })
+    w._async = true
+    w._asyncMaximize = true
+    rt.trackWindow(w)
+    rt.flushLater()
+    const entry = rt.trackedRef()[w.internalId]
+    assert.equal(entry.maxTile && entry.maxTile.output, outputs[1], 'the tile\'s monitor, not the one it opened on')
+    w._commit(outputs[1])
+    w._emit('outputChanged')
+    w._confirmPending()
+    rt.flushLater()
+    assert.ok(entry.maxTile, 'still noted after the commit on the tile\'s monitor')
+    w.setMaximize(false, false)
+    rt.flushLater()
+    assert.equal(w.tile, tile, 'back into its tile on restore')
+})
+
 test('reopened maximized from a quick tile on another monitor: moved there, tiled, then maximized', () => {
     const rt = buildRuntime()
     const right = quickRootOf(outputs[1]).tiles[1]
@@ -6293,6 +6322,22 @@ test('Escape during a drag out of the maximize, the pointer away from the top ed
     }
     assert.ok(entry.maxTile, 'the tile is noted again')
     assert.deepEqual(w._maxRestore, left.absoluteGeometry)
+})
+
+test('unload: an error letting go of one window maximized from a tile still saves the others', () => {
+    const rt = buildRuntime()
+    const { w, entry } = tiledLeft(rt)
+    w.setMaximize(true, true)
+    rt.flushLater()
+    const other = makeWindow({ cls: 'other', caption: 'Other', x: 200, y: 150, width: 700, height: 500 })
+    rt.trackWindow(other)
+    // Letting go of the first window throws (its floating geometry unreadable).
+    Object.defineProperty(entry, 'free', { get() { throw new Error('boom') } })
+    rt.shutdown()
+    assert.ok(rt.getLogs().some((l) => l.includes('letting go of a window maximized from a tile failed')), 'precondition: letting go failed')
+    const [s] = savedApp(rt, 'other').w
+    assert.ok(s, 'the other window is saved')
+    assert.equal(s.w, 700)
 })
 
 test('unload: a window whose save fails is still disconnected (KWin keeps an unloaded script\'s connections)', () => {

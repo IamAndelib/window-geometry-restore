@@ -2130,6 +2130,23 @@ Item {
         }
     }
 
+    // The monitor a tile is on. Not the window's: on Wayland a window moved into a tile on
+    // another monitor changes `output` only once the app commits its new size, which may be
+    // after it is maximized (a relaunch tiles, then maximizes from the next event).
+    /**
+     * @param {KTile} tile
+     * @returns {KOutput | null}
+     */
+    function tileOutputOf(tile) {
+        try {
+            var g = tile.absoluteGeometry
+            if (!g || !(g.width > 0) || !(g.height > 0)) return null
+            return Workspace.screenAt(Qt.point(g.x + g.width / 2, g.y + g.height / 2)) || null
+        } catch (e) {
+            return null
+        }
+    }
+
     // Whether a window other than `w` is in one of the quick tiles beside `tile`. KWin puts the
     // shared split back to half once none is (QuickRootTile::tryReset): a split that moves while
     // one is, is the user's.
@@ -2196,7 +2213,7 @@ Item {
                 var ref = describeTile(w.tile)
                 /** @type {MaxTile} */
                 var maxTile = {
-                    tile: w.tile, ref: ref, output: w.output, desktopKey: entry.desktopKey,
+                    tile: w.tile, ref: ref, output: tileOutputOf(w.tile) || w.output, desktopKey: entry.desktopKey,
                     area: tileAreaOf(w.tile), rel: ref ? ref.rel : null, mode: mode, swapped: false, geometryHandler: null,
                     parent: null, parentHandler: null, gone: false, targetAtDrag: null
                 }
@@ -2683,7 +2700,14 @@ Item {
 
     // Script unload or KWin exit (KWin unloads scripts before it lets go of windows).
     function releaseMaxTiles() {
-        for (var id in tracked) releaseMaxTile(tracked[id])
+        for (var id in tracked) {
+            try {
+                releaseMaxTile(tracked[id])
+            } catch (e) {
+                // The other windows are still let go of, and every window still saved.
+                log('letting go of a window maximized from a tile failed: ' + e)
+            }
+        }
     }
 
     // ---- timer: retries, session deadlines, unconfirmed guesses -----------------------------

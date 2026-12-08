@@ -6,7 +6,17 @@ scenarios), and joint-tested with KDE Snap Overlay's `fix/restore-not-a-snap`. T
 the user's desktop (*Feasibility checks*, 5) is the preview before the release. The X11 decision
 holds: X11 windows get the re-tile, not the swap.
 - Top edge: a drag out of the maximize dropped back on the top edge is a new maximize, floating.
-- Unload: nothing on the unload path reads `KWin`, a tile's or the work area's geometry.
+- Unload: nothing on the unload path reads `KWin`, a tile's or the work area's geometry. Each
+  window is let go of on its own: an error on one still lets the others go and saves them all.
+- The monitor a window was maximized from is the tile's (`tileOutputOf`), not the window's: on
+  Wayland a relaunch into a tile on another monitor changes `output` only once the app commits.
+- Known limits, accepted (the user, 2026-12-08):
+  - a drag dropped back on the top edge, then restored before the app confirms that maximize,
+    can leave a stale floating target: a later restore may show one frame at an old floating size;
+  - the script unloaded during that unconfirmed top-edge maximize leaves KWin's restore target at
+    the tile's area: the next restore lands there once.
+- Full screen: KWin ignores `setMaximize` on a window that is full screen (`isResizable()` is
+  false), so no swap can resize one.
 
 ## Intent
 A window in a tile (a quick tile, or a custom Meta+T tile) that the user maximizes goes back into

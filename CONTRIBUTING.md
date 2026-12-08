@@ -200,6 +200,9 @@ on, and how to test a change before it reaches anyone's desktop.
   the client size the window has updates its frame and its `output` at once (`frameGeometryChanged`,
   then `outputChanged`); one with another size only once the app acknowledges the configure,
   `output` with it.
+- **A full-screen window can't be maximized or restored by a script** (6.8,
+  `XdgToplevelWindow::maximize`): `isResizable()` is false while full screen is requested, and
+  `maximize` returns at once.
 - **`Tile.manage()`** adds the window and requests the tile (`requestTile`, see *Maximizing and
   restoring a tiled window*), and returns false when it can't.
 - **Monitor unplugged.** KWin first moves the window (its frame changes, on a screen list that

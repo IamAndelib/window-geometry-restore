@@ -57,8 +57,8 @@ When upgrading, log out and back in afterwards — KWin keeps running the old ve
     - **Any restore:** a title-bar double-click, the maximize button, a shortcut or the app's own button, with no frame at its old floating size on the way.
     - **Dragging:** dragging it out of the tile afterwards gives back its floating size, and so does dragging it down off the top while it is maximized. Dropped back on the top edge, it is maximized anew, by the drag, and restores floating.
     - **Across a relaunch:** an app closed maximized over a tile reopens maximized, and restoring it puts it in the tile (that also needs *Restore tiled windows into their tile*).
-    - **Limits:** apps running through XWayland go back into the tile too, but may show one frame at the old size on a double-click or button restore. If the tile is gone, or the window was moved to another monitor or desktop while maximized, it restores floating, as KWin does. Resizing the window out of its maximize is yours, with no re-tile.
-    - **KDE Snap Overlay:** needs a version newer than 2.0.0 (its next release); with 2.0.0, restoring a window into its tile opens Snap Assist.
+    - **Limits:** apps running through XWayland go back into the tile too, but may show one frame at the old size on a double-click or button restore. If the tile is gone, or the window was moved to another monitor or desktop while maximized, it restores floating, as KWin does, even if it was moved back. Resizing the window out of its maximize is yours, with no re-tile.
+    - **KDE Snap Overlay:** needs version 2.1.0 or newer; with an older one, a window put back into its tile opens Snap Assist on the rest of the screen (Escape closes it).
   - **Through KWin.** Tiles and maximizing are restored with KWin's own calls; focus, stacking and desktops stay KWin's.
 - **Reliable storage.**
   - Layouts are written to disk the moment a window closes, so a crash or power loss still restores the last layout.
