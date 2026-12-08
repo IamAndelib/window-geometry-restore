@@ -5,6 +5,8 @@ Implemented (branch `maximize-from-tile`), tested in the nested KWin (unit tests
 scenarios), and joint-tested with KDE Snap Overlay's `fix/restore-not-a-snap`. The live check on
 the user's desktop (*Feasibility checks*, 5) is the preview before the release. The X11 decision
 holds: X11 windows get the re-tile, not the swap.
+- Top edge: a drag out of the maximize dropped back on the top edge is a new maximize, floating.
+- Unload: nothing on the unload path reads `KWin`, a tile's or the work area's geometry.
 
 ## Intent
 A window in a tile (a quick tile, or a custom Meta+T tile) that the user maximizes goes back into
@@ -281,6 +283,9 @@ went to `tileArea`, move it to `entry.free`) when:
 - the floating geometry is unknown (then no swap at all).
 
 A fallback after the window went to `tileArea` is a visible move, accepted for these rare cases.
+As built, the window leaving the tile's monitor or desktop, or the tile leaving its layout, while
+maximized makes KWin's restore target floating at once, so that its restore is KWin's own; the
+move remains only for a restore that comes first.
 
 **5. Script unload or shutdown:** put back the floating restore target (as in step 3) for every
 swapped window, so that KWin's own restore keeps working without the script.
@@ -380,8 +385,8 @@ The overlay's maintainer checks it before adding any rule.
   - older data;
   - a window maximized without a tile (unchanged behaviour).
 - **Real KWin (`tests/kwin/scenarios.py`).** The test app's resizes are logged (as in the
-  measurement above, by the test window's `log-resizes`, read with `Sandbox.resizes`). Scenarios assert the configure sizes, not only the final
-  geometry:
+  measurement above, by the test window's `log-resizes`, read with `Sandbox.resizes`).
+  Scenarios assert the configure sizes, not only the final geometry:
   - a double-click restore;
   - a shortcut restore;
   - a drag down;

@@ -140,7 +140,8 @@ on, and how to test a change before it reaches anyone's desktop.
     tile given up (no focus within `MAXIMIZE_TILE_WAIT_MS`, which the timer watches; the window
     sent to another desktop or app, or taken by KWin or the app) gets today's maximize instead
     (`applyMaximized`, `dropPendingTile`); a window the user moves meanwhile stays where they
-    drop it, as a drag out of the maximize would leave it.
+    drop it, as a drag out of the maximize would leave it. Its geometry retries are dropped as
+    it is maximized: the floating geometry they write would land on the maximized window.
 - **Back to the tile after a maximize** (`main.qml`, *back to the tile after a maximize*; design in
   docs/plans/maximize-from-tile.md). Per tracked entry, `maxTile`: the tile the window was in at
   `maximizedAboutToChange` (not in a move), its area, split and monitor. Nothing calls into KWin
@@ -154,17 +155,27 @@ on, and how to test a change before it reaches anyone's desktop.
     (`retileAfterRestore`), before the app confirms the restore, which is what KDE Snap Overlay
     needs. In one call stack: write the floating geometry (`entry.free`), then `Tile.manage`, so
     KWin keeps it for a drag out. A window already in another tile (Meta+Left while maximized)
-    isn't pulled back: KWin's restore geometry is repaired (`repairTileRestore`). The tile gone,
-    or the window on another monitor or desktop: KWin's restore wins (`fallBackFromTile`).
+    isn't pulled back: KWin's restore geometry is repaired (`repairTileRestore`). The floating
+    geometry written is carried to the window's monitor (`onCurrentMonitor`), as KWin carries
+    its restore geometry.
+  - **No tile to go back to.** The window sent to another monitor or desktop while maximized, or
+    its custom tile removed (the parent's `childTilesChanged`): from a scheduled call, KWin's
+    restore target is made the floating geometry at once and `maxTile` is dropped
+    (`onMaxTileLeft`, `swapToFloating`), so the restore is KWin's own, one configure. One
+    restored before that call: KWin's restore, then a move (`fallBackFromTile`).
   - **A drag down.** `interactiveMoveResizeStarted` with the swap in place starts a swap back
     (`startSwapBack`) from a zero-length `Timer` made for each drag, not `Qt.callLater`: it runs
     before KWin's configure timer, so a fast drag or Meta+drag shows the app only the floating
     size. A drag KWin un-maximized first gets the floating size written (`runSwapBacks`). A drag
-    that ends maximized (Escape) puts the swap back.
+    that ends maximized (Escape) puts the swap back. One dropped on the top edge
+    (`pointerOnTopEdge`) is a new maximize, with no tile: KWin gave it the restore target of the
+    drag's start, so the floating geometry of then is swapped in once the maximize is confirmed.
   - **X11 windows** (`isX11Window`, from `String(w)`) get no swap: each write is its own
     configure. They only get the re-tile.
   - **Unload.** The floating restore target is put back for every swapped window
-    (`releaseMaxTiles`).
+    (`releaseMaxTiles`). Nothing on that path reads `KWin` or the tile's or work area's geometry
+    (see *Unloading a declarative script* below): whether the tile can still be gone back to
+    (`maxTileUsable`) is decided from what the script holds.
   - **Saving.** A window closed maximized with `maxTile` saves the tile as `mt` (optional); see
     the relaunch step above. The setting `restoreMaximizedTile` gates all of it; excluded and
     untracked windows don't get it.
@@ -189,30 +200,48 @@ on, and how to test a change before it reaches anyone's desktop.
   the client size the window has updates its frame and its `output` at once (`frameGeometryChanged`,
   then `outputChanged`); one with another size only once the app acknowledges the configure,
   `output` with it.
-- **`Tile.manage()`** adds the window and requests the tile, and returns false when it can't.
-  Requesting a tile saves the current geometry as the restore geometry.
+- **`Tile.manage()`** adds the window and requests the tile (`requestTile`, see *Maximizing and
+  restoring a tiled window*), and returns false when it can't.
 - **Monitor unplugged.** KWin first moves the window (its frame changes, on a screen list that
   no longer has the old monitor), then emits `outputChanged`, then `screensChanged`. On replug
   it moves windows back itself.
-- **Maximizing** untiles a window.
 - **Around a maximize from a tile** (6.8.0 source: `tiles/tile.cpp`, `tiles/quicktile.cpp`,
   `window.cpp`, `x11window.cpp`, `workspace.cpp`):
-  - The tile leaves the window after `maximizedAboutToChange`. A quick root with no window left
-    in its tiles then puts its splits back to half (`tryReset`, on `windowRemoved`), still inside
-    the maximize. `Tile::setRelativeGeometry` emits `absoluteGeometryChanged` (6.4 to 6.8) for
-    the reset as for a split the user drags.
-  - `requestTile(tile)` takes the current geometry as the restore geometry only when the window
-    has neither a requested tile nor a committed one (`m_tile`). A Wayland window commits its
-    tile when the app acknowledges the configure, an X11 window at once
-    (`X11Window::doSetQuickTileMode`). So `unmanage`, a geometry write and `manage` in one call
-    stack give KWin that geometry, as long as a Wayland app hasn't acknowledged the tile yet.
+  - Once the maximize has untiled the window, a quick root with no window left in its tiles puts
+    its splits back to half (`tryReset`, on `windowRemoved`), still inside the maximize.
+    `Tile::setRelativeGeometry` emits `absoluteGeometryChanged` (6.4 to 6.8) for the reset as for
+    a split the user drags.
+  - A custom tile removed from its layout (`CustomTile::remove`, 6.8.4) leaves its parent
+    (`Tile::removeChild` emits the parent's `childTilesChanged`) and is deleted later
+    (`deleteLater`); its own signals stay quiet. QML doesn't give scripts a `Tile`'s `destroyed`
+    (measured in 6.8.2: `undefined`).
   - Escape during a drag or resize (`finishInteractiveMoveResize(cancel)`) maximizes the window
     again with the restore geometry it had as the drag started. A drop on the top edge maximizes
-    it too, after the move has ended. `interactiveMoveResizeFinished` comes after either.
+    it too, after the move has ended, with the same restore geometry
+    (`updateElectricGeometryRestore`, at `startInteractiveMoveResize`). The top edge is the
+    pointer within 5 px of the top of the maximize area (`checkQuickTilingMaximizationZones`),
+    so `Workspace.cursorPos` tells the two apart. `interactiveMoveResizeFinished` comes after
+    either.
+  - `Window::sendToOutput` (Window to Next Screen, 6.8.4) carries a maximized or tiled window's
+    restore geometry to the new monitor (`moveToArea`) without a maximize: no
+    `maximizedAboutToChange`, only `outputChanged`.
   - Resizing a maximized window by a side drops that axis (`maximize(mode ^ axis, …)`), its
     restore geometry that axis resized; by a corner, `maximize(MaximizeRestore, …)`.
   - `~Workspace` unloads scripts before it lets go of windows: a script can still call into its
     windows as it unloads.
+- **Unloading a declarative script** (6.8.4, `scripting.cpp`; unticked in System Settings, or
+  `Scripting.unloadScript` over D-Bus, which `deleteLater`s it; `Scripting.start` loads it
+  again):
+  - The script's `KWin` object (`JSEngineGlobalMethodsWrapper`, a context property parented to
+    the script) is created before the script's root item, so it is deleted first. Reading it from
+    `Component.onDestruction` (`KWin.MaximizeArea`) crashes KWin: measured in 6.8.2, that read
+    alone gives SIGSEGV. `Workspace` still works there (measured: `Workspace.clientArea` with a
+    numeric option), and so do windows, which KWin owns (`setMaximize` puts back a restore
+    target). `shutdown` sets `stopping`, and `workArea` and `isMaximizedLike` don't read `KWin`
+    then.
+  - KWin keeps an unloaded script's connections to windows: a handler still connected throws on
+    every signal until the next login. `shutdown` disconnects every window, even one whose save
+    failed.
 - **Maximizing and restoring a tiled window** (6.8.4 and 6.4 to 6.7, same logic;
   `XdgToplevelWindow::maximize`, `Window::requestTile`, `XdgSurfaceWindow::scheduleConfigure`,
   `X11Window::moveResizeInternal`):
@@ -222,8 +251,12 @@ on, and how to test a change before it reaches anyone's desktop.
   - The decoration's double-click and button reach `maximize` queued, later than a shortcut: the
     app is sent the floating size before a script can react, unless the script changes the
     restore geometry beforehand.
-  - `requestTile` un-maximizes first, takes the current requested geometry as the restore
-    geometry when the window enters a tile from none, then moves it to the tile.
+  - `requestTile(tile)` un-maximizes first, then moves the window to the tile. It takes the
+    current requested geometry as the restore geometry only when the window enters a tile from
+    none: neither a requested tile nor a committed one (`m_tile`). A Wayland window commits its
+    tile when the app acknowledges the configure, an X11 window at once
+    (`X11Window::doSetQuickTileMode`). So `unmanage`, a geometry write and `manage` in one call
+    stack give KWin that geometry, as long as a Wayland app hasn't acknowledged the tile yet.
   - A Wayland window's configures are merged by a zero-length timer (`scheduleConfigure`): writes
     in one call stack reach the app as one configure. An X11 window gets each geometry write as
     its own X configure at once (only `maximize` blocks that around its own work), so it may take
@@ -231,10 +264,10 @@ on, and how to test a change before it reaches anyone's desktop.
   - `Tile::windowGeometry`, where `manage` puts a window, isn't scriptable. One formula fits 6.4
     to 6.8: `absoluteGeometry` within the maximize area, minus the padding (the full padding
     against the screen's edges, half between tiles; quick tiles have none).
-  - A fast drag or Meta+drag un-maximizes a window in the event that starts the move, before a
-    scheduled call: `maximizedAboutToChange(0)` arrives with `move` set. KWin doesn't undo a
-    resize made during the move and places a moving window from the pointer and
-    `interactiveMoveOffset`, so only the size needs setting.
+  - A fast drag or Meta+drag takes a window out of the maximize (see *Restore geometry*) in the
+    event that starts the move, before a scheduled call: `maximizedAboutToChange(0)` arrives with
+    `move` set. KWin doesn't undo a resize made during the move and places a moving window from
+    the pointer and `interactiveMoveOffset`, so only the size needs setting.
 - **Restore geometry.** `setMaximize(v, h, restore)` keeps `restore` as the geometry to return to,
   but only when the maximize state changes (an unchanged mode returns early). A window mapped
   maximized by its app has no restore geometry. Dragging a maximized window out unmaximizes it
