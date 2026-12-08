@@ -19,7 +19,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from sandbox import Sandbox, titlebar  # noqa: E402
+from sandbox import LOG_PREFIX, PKG_ID, Sandbox, titlebar  # noqa: E402
 
 KEEP = False
 
@@ -848,6 +848,70 @@ def s_max_from_tile_resize_corner():
         check(near(rect(w), (0, 0, 1620, 880), tol=4), "at the user's size: %s" % w)
         check(sizes and near(sizes[-1], client_size(rect(w)), tol=1), "the app ends at the user's size: %s" % sizes)
         check(TILE_SIZE not in sizes and FLOATING_SIZE not in sizes, "never at the tile's or the floating size: %s" % sizes)
+
+
+def s_max_from_tile_unload_survives():
+    """Maximized from the left tile, then the script is unloaded (unticked in System Settings):
+    KWin keeps running, and the window's restore target is floating again. Loaded again, the
+    script adopts the window, and a double-click restore gives the floating geometry, as KWin
+    does. KWin deletes a script's `KWin` object before the script's own item, so its unload
+    must not read it. The script's log is checked up to the unload only: KWin keeps an unloaded
+    script's leftover connections until the next login."""
+    with Sandbox(keep=KEEP, outputs=1) as sb:
+        alpha_in_left_tile(sb)
+        maximize_by_double_click(sb, "Alpha")
+        errors = sb.script_errors()
+        check(not errors, "the script logged errors before the unload: %s" % errors[:5])
+        sb.script_log()
+        sb.qdbus("org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting.unloadScript", PKG_ID)
+        sb.settle(1.5)
+        check(sb.kwin.poll() is None, "KWin survives the unload (exit code %s)" % sb.kwin.poll())
+        check(sb.probe("return workspace.screens.length")["result"] == 1, "KWin answers a probe after the unload")
+        check(logged(sb.script_log(), "let go of while maximized from a tile, restore target back to floating"),
+              "the floating restore target put back as the script let go")
+        w = sb.window("Alpha")
+        check(w["maximized"] == 3 and w["tile"] is None, "still maximized: %s" % w)
+        loads = sb.log_text().count(LOG_PREFIX + "loaded ")
+        sb.qdbus("org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting.start")
+        sb.wait(lambda: sb.log_text().count(LOG_PREFIX + "loaded ") > loads, 10, "the script to load again")
+        sb.settle(0.5)
+        before = len(sb.resizes("Alpha"))
+        sb.double_click_titlebar("Alpha")
+        sb.wait(lambda: sb.window("Alpha")["maximized"] == 0, 3, "the restore")
+        sb.settle(0.8)
+        w = sb.window("Alpha")
+        sizes = sb.resizes("Alpha")[before:]
+        check(sb.kwin.poll() is None, "KWin still running")
+        check(w["tile"] is None and rect(w) == FLOATING, "restored floating, as KWin does: %s" % w)
+        check(sizes == [FLOATING_SIZE], "the app gets the floating size only: %s" % sizes)
+
+
+def s_max_from_tile_restore_after_monitor_move():
+    """Maximized from the left tile, sent to the other monitor (Window to Next Screen): it can't
+    go back into the tile there, so KWin's restore target is made floating at once. A double-click
+    restore is then KWin's own: the floating geometry on that monitor, with no frame at the
+    tile's size first."""
+    with sandbox(outputs=2) as sb:
+        alpha_in_left_tile(sb)
+        maximize_by_double_click(sb, "Alpha")
+        first, second = sb.screens()[:2]
+        sb.script_log()
+        sb.probe("workspace.slotWindowToNextScreen(); return 1")
+        wait_logged(sb, "falls back to its floating geometry on restore")
+        sb.settle(0.6)
+        w = sb.window("Alpha")
+        check(w["maximized"] == 3 and w["output"] == second["name"], "precondition: maximized on the other monitor: %s" % w)
+        before = len(sb.resizes("Alpha"))
+        sb.double_click_titlebar("Alpha")
+        sb.wait(lambda: sb.window("Alpha")["maximized"] == 0, 3, "the restore")
+        sb.settle(1.0)
+        w = sb.window("Alpha")
+        sizes = sb.resizes("Alpha")[before:]
+        x = second["geo"]["x"] + FLOATING[0] - first["geo"]["x"]
+        check(w["tile"] is None and rect(w) == (x, FLOATING[1], FLOATING[2], FLOATING[3]),
+              "floating at the same place on the other monitor: %s" % w)
+        check(TILE_SIZE not in sizes, "no frame at the tile's size: %s" % sizes)
+        check(sizes == [FLOATING_SIZE], "the app gets the floating size only: %s" % sizes)
 
 
 def s_logout_with_tiles():
@@ -1757,6 +1821,8 @@ SCENARIOS = [
     s_max_from_tile_setting_off,
     s_max_from_tile_x11,
     s_max_from_tile_resize_corner,
+    s_max_from_tile_unload_survives,
+    s_max_from_tile_restore_after_monitor_move,
     s_logout_with_tiles,
     s_tile_on_desktop_not_shown,
     s_desktops_are_independent,

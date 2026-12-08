@@ -18,6 +18,8 @@ declare var tracked: Record<string, Entry>
 declare var retries: Retry[]
 declare var handoffs: Handoff[]
 declare var swapBacks: SwapBack[]
+/** Set as the script is unloaded (main.qml shutdown): KWin's `KWin` object is gone by then. */
+declare var stopping: boolean
 
 /** QML's console: console.warn goes to KWin's log (the journal). */
 declare var console: { warn(...args: unknown[]): void }

@@ -43,6 +43,9 @@ interface KTile {
     /** Tile::setRelativeGeometry emits it (a split moved, KWin's quick-split reset); in KWin
      *  6.4 to 6.8. */
     readonly absoluteGeometryChanged: KSignal
+    /** The `tiles` list changed: Tile::removeChild emits it as a custom tile is removed
+     *  (CustomTile::remove). A tile's `destroyed` isn't given to QML. */
+    readonly childTilesChanged: KSignal
     manage(window: KWindow): boolean
     unmanage(window: KWindow): boolean
 }

@@ -297,6 +297,10 @@ interface Entry {
     /** The maximize mode KWin last requested (maximizedAboutToChange); maximizeMode is only what
      *  the app confirmed. */
     requestedMode: number
+    /** Maximized with no tile to go back to while KWin's restore target is still the tile's area:
+     *  the target becomes this floating geometry once KWin confirmed the maximize (main.qml
+     *  swapToFloating). */
+    floatingTarget: Geometry | null
     captionHandler: KHandler | null
     moveHandler: KHandler | null
     geometryHandler: KHandler | null
@@ -325,6 +329,15 @@ interface MaxTile {
     swapped: boolean
     /** Connected to the tile's absoluteGeometryChanged while noted (main.qml watchMaxTile). */
     geometryHandler: KHandler | null
+    /** The tile's parent, whose childTilesChanged is connected to `parentHandler` while noted:
+     *  a custom tile removed from the layout is `gone` (main.qml watchMaxTile). */
+    parent: KTile | null
+    parentHandler: KHandler | null
+    gone: boolean
+    /** The floating geometry as the user's last drag started, if KWin's restore target was the
+     *  tile's area then (`swapped`): KWin gives that target to a maximize that ends the drag
+     *  (main.qml onMoveResizeFinished), where its own would have been this geometry. */
+    targetAtDrag: Geometry | null
 }
 
 /** A drag of a window maximized from a tile, waiting for the swap back to `free` (main.qml
