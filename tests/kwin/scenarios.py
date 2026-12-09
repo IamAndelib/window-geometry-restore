@@ -465,6 +465,48 @@ def s_quick_tile_on_monitor_2():
         check(w["tile"] and w["tile"]["quick"] and abs(w["tile"]["rel"]["w"] - 0.65) < 0.01, "left tile at 65%%: %s" % w["tile"])
 
 
+def s_save_never_filled_two_monitors():
+    """A browser window tiled on each monitor, the one on monitor 1 closed alone, then the other:
+    the browser reopens only the second, first titled "Mozilla Firefox". It is back in its tile
+    on monitor 2 as soon as it has its title, not when the restore gives up waiting (10 s)."""
+    app = "org.example.firefox"
+    with sandbox(outputs=2) as sb:
+        alone = sb.open_app(app, "Weather report — Mozilla Firefox")
+        tile_left_at(sb, "Weather report — Mozilla Firefox", 0.5)
+        last = sb.open_app(app, "Release notes — Mozilla Firefox")
+        sb.set_geometry("Release notes — Mozilla Firefox", 2300, 200, 1000, 650)
+        tile_left_at(sb, "Release notes — Mozilla Firefox", 0.5)
+        check(sb.window("Release notes — Mozilla Firefox")["output"] == "Virtual-1", "precondition: on monitor 2")
+        alone.close()
+        last.close()
+        check(len(sb.saved()["apps"][app]["w"]) == 2, "precondition: a save on each monitor: %s" % sb.saved()["apps"][app])
+        sb.pointer.move(400, 400)
+        sb.open_app(app, "Release notes — Mozilla Firefox", size=(1200, 800), first_title="Mozilla Firefox", settle=0)
+
+        def in_tile():
+            w = sb.window("Release notes — Mozilla Firefox")
+            return w and w["output"] == "Virtual-1" and w["tile"] and w["tile"]["quick"]
+        sb.wait(in_tile, 3, "the window in its tile on monitor 2")
+
+
+def s_save_never_filled_one_monitor():
+    """Two browser windows of different sizes, one closed and the browser quit from the other at
+    once: it reopens only the last, at its size, titled "Mozilla Firefox" until its page loads. It
+    takes that window's save by its size at once, before its title."""
+    app = "org.example.firefox"
+    with sandbox(outputs=1) as sb:
+        alone = sb.open_app(app, "Weather report — Mozilla Firefox")
+        sb.set_geometry("Weather report — Mozilla Firefox", 100, 100, 900, 600)
+        last = sb.open_app(app, "Release notes — Mozilla Firefox")
+        sb.set_geometry("Release notes — Mozilla Firefox", 1000, 300, 800, 500)
+        alone.close()
+        last.close()
+        check(len(sb.saved()["apps"][app]["w"]) == 2, "precondition: both saved: %s" % sb.saved()["apps"][app])
+        sb.open_app(app, "Release notes — Mozilla Firefox", size=client_size((0, 0, 800, 500)),
+                    first_title="Mozilla Firefox", retitle_ms=5000, settle=0)
+        sb.wait(lambda: rect(sb.window("Mozilla Firefox")) == (1000, 300, 800, 500), 3, "the window at its save")
+
+
 def s_tiled_sent_to_other_monitor():
     """Quick-tiled left on monitor 1, sent to monitor 2 with KWin's "Window to next screen":
     reopened, it is tiled left on monitor 2, and a drag out gives back its pre-tile size."""
@@ -1805,6 +1847,8 @@ SCENARIOS = [
     s_custom_tile_roundtrip,
     s_shared_quick_tile_keeps_its_size,
     s_quick_tile_on_monitor_2,
+    s_save_never_filled_two_monitors,
+    s_save_never_filled_one_monitor,
     s_tiled_sent_to_other_monitor,
     s_quick_tiled_window_on_unplugged_monitor,
     s_tiled_then_maximized,

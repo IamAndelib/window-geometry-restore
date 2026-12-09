@@ -47,7 +47,7 @@ const REQUIRED_FUNCTIONS = [
     'onCurrentMonitor', 'waitingQuickTile', 'snapshotWindow', 'releaseWindow', 'finalizeLeftMonitors', 'finalizeMonitor', 'burstBefore',
     'resolveOutput', 'monitorOf', 'sameMonitor', 'hasWindowOn', 'currentDesktopOn', 'workArea', 'outputUnderCursor', 'isOnScreen',
     'startSessionFor', 'startSession', 'extendSession', 'closeSession', 'joinSession', 'watchCaption', 'unwatchCaption',
-    'onUserMoveResize', 'dialogSizeOf', 'framedOf', 'matchFor', 'tryAssign', 'assignSave', 'endSession',
+    'onUserMoveResize', 'dialogSizeOf', 'liveWindowOf', 'framedOf', 'matchFor', 'tryAssign', 'assignSave', 'endSession',
     'canPlace', 'fitLength', 'targetFor', 'rectEquals', 'dropRetries', 'setGeometry', 'notePlacement', 'moveOntoOutput', 'applySave', 'applyMaximized', 'reapplyProvisional',
     'percentText', 'rootTileFor', 'isTileAt', 'findCustomTile', 'quickRootFor', 'planTile', 'startTile', 'quickTileWhenActive',
     'restoreQuickSplit', 'cancelPendingTile', 'dropPendingTile', 'maximizeAfterTile',
@@ -2017,9 +2017,9 @@ test('a window moved away during a restore that goes on for other windows is not
     rt.trackWindow(c)
     closeAll(a, b, c)
 
-    // Caption matches without the size: not decisive, so both wait for the deadline.
-    const stays = makeWindow({ cls: 'konsole', caption: 'One', x: 0, y: 0, width: 640, height: 480 })
-    const moves = makeWindow({ cls: 'konsole', caption: 'Two', x: 0, y: 0, width: 640, height: 480 })
+    // Each titled like one save and sized like another: not decisive, so both wait for the deadline.
+    const stays = makeWindow({ cls: 'konsole', caption: 'One', x: 0, y: 0, width: 700, height: 500 })
+    const moves = makeWindow({ cls: 'konsole', caption: 'Two', x: 0, y: 0, width: 800, height: 600 })
     rt.trackWindow(stays)
     rt.trackWindow(moves)
     assert.equal(stays._geometryWrites + moves._geometryWrites, 0, 'both waiting')
@@ -2327,6 +2327,42 @@ test('a monitor the app opened no window on this time keeps its part of the layo
     again.emitClosed()
     const saved = savedApp(rt, 'konsole').d['desk-uuid-1'].w
     assert.deepEqual(saved.map((s) => [s.c, s.o.n]).sort(), [['Left', 'DP-1'], ['Right', 'HDMI-A-1']])
+})
+
+// A browser window closed alone on DP-1, then the browser quit from HDMI-A-1 with the windows
+// titled `last`. It reopens only those: DP-1's save is never filled.
+function quitBrowser(rt, last = ['Release notes']) {
+    const alone = onMonitor(rt, 'firefox', 0, { x: 100, y: 100, width: 960, height: 1000 }, 'Weather report — Mozilla Firefox')
+    const quit = last.map((title, i) => onMonitor(rt, 'firefox', 1, { x: 2000 + 640 * i, y: 0, width: 640, height: 1000 }, title + ' — Mozilla Firefox'))
+    alone.emitClosed()
+    closeAll(...quit)
+    advanceClock(rt, 4000)
+}
+const openBrowser = (rt, width, height, caption = 'Mozilla Firefox') => onMonitor(rt, 'firefox', 0, { x: 500, y: 200, width, height }, caption)
+const retitle = (w, caption) => {
+    w.caption = caption
+    w.emitCaptionChanged()
+}
+
+test('a window titled like one save, the only one it could take, is restored at once, not at the deadline', () => {
+    const rt = buildRuntime()
+    quitBrowser(rt)
+    const w = openBrowser(rt, 1200, 800)
+    assert.equal(w._geometryWrites, 0, 'precondition: no save to take by its opening title')
+    retitle(w, 'Release notes — Mozilla Firefox')
+    assert.deepEqual([w.x, w.y, w.width], [2000, 0, 640])
+    assert.ok(groupOf(rt, 'firefox').session, 'the session still waits for the other save')
+})
+
+test('a window titled like one save waits while another waiting window could take that save', () => {
+    const rt = buildRuntime()
+    quitBrowser(rt, ['Release notes', 'Bug tracker'])
+    const other = openBrowser(rt, 640, 1000)
+    const w = openBrowser(rt, 1200, 800)
+    retitle(w, 'Release notes — Mozilla Firefox')
+    assert.equal(w._geometryWrites, 0, 'the other window has the save\'s size')
+    retitle(other, 'Bug tracker — Mozilla Firefox')
+    assert.deepEqual([other.x, w.x], [2640, 2000], 'the other window placed, no other window could take it')
 })
 
 test('one window of an app saved alike on two monitors reopens where it was closed last, every time', () => {
