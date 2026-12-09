@@ -1354,6 +1354,16 @@ Item {
         }
     }
 
+    // A window as Engine.bestMatch compares it.
+    /**
+     * @param {Entry} entry
+     * @returns {LiveWindow}
+     */
+    function liveWindowOf(entry) {
+        var w = entry.w
+        return { caption: Engine.openingTitle(w.caption), width: Math.round(w.width), height: Math.round(w.height), framed: entry.framed }
+    }
+
     // Whether KWin draws a title bar on the window: its frame is taller than its client area.
     // Unknown (null) when KWin itself turned it off (noBorder: a rule, "No titlebar", borderless
     // maximized windows): only an app's own choice tells its windows apart. And while the window
@@ -1370,19 +1380,20 @@ Item {
     }
 
     // `scores` (optional): this window's caption scores against the session's saves, kept by a
-    // caller that matches it again (endSession).
+    // caller that matches it again (endSession). With `others`, the other waiting windows, it
+    // also tells whether the match is decided (tryAssign).
     /**
      * @param {Entry} entry
      * @param {Session} session
      * @param {number[]} [scores]
+     * @param {LiveWindow[]} [others]
      * @returns {Match | null}
      */
-    function matchFor(entry, session, scores) {
+    function matchFor(entry, session, scores, others) {
         var w = entry.w
         var caption = Engine.openingTitle(w.caption)
         scores = scores || []
         var taken = session.taken
-        var candidates = 0
         if (session.captionOnly) {
             // The class's layout holds another app's windows (the browser of a web app):
             // only a caption tells them apart, so saves with another caption are out.
@@ -1391,7 +1402,6 @@ Item {
                 if (taken[i]) continue
                 if (scores[i] === undefined) scores[i] = Engine.captionScore(session.saves[i].caption, caption)
                 if (scores[i] < Engine.CAPTION_FALLBACK) taken[i] = true
-                else candidates++
             }
         }
         // Not the app's window but a dialog shown without a parent (Engine.isDialog): Gecko's
@@ -1415,7 +1425,8 @@ Item {
             entry.dialog = { saves: [], framedUnlike: true }
             return null
         }
-        var match = Engine.bestMatch(session.saves, { caption: caption, width: size.width, height: size.height, framed: entry.framed }, taken, scores, session.ranks)
+        var liveWindow = liveWindowOf(entry)
+        var match = Engine.bestMatch(session.saves, liveWindow, taken, scores, session.ranks)
         // A window that can't be resized (other than by asking for fullscreen) always opens at its
         // size, which its own saves have. Matched by neither title nor size, only as the save
         // left, and far from its size, it is another window: a splash screen (LibreOffice's) took
@@ -1436,13 +1447,13 @@ Item {
         // A save after all (its title or size changed): the app's window.
         if (match) {
             entry.dialog = null
-            // The other app's saves never arrive: one save left for this caption is a clear match.
-            match.only = candidates === 1
+            if (others) match.decided = Engine.isDecided(session.saves, taken, match, liveWindow, others)
         }
         return match
     }
 
-    // Unambiguous matches apply at once; the rest wait for the set to arrive or the deadline.
+    // Decided matches apply at once (Engine.isDecided); the rest wait for their title, the app's
+    // other windows, or the deadline.
     /**
      * @param {string} id
      */
@@ -1452,15 +1463,17 @@ Item {
         var group = live[entry.groupKey]
         var session = group.session
         if (!session) return
-        var match = matchFor(entry, session)
-        if (!match || (match.tier !== 1 && session.remaining !== 1 && !match.only)) return
+        var others = session.pending.filter(function (p) { return p !== id }).map(function (p) { return liveWindowOf(tracked[p]) })
+        var match = matchFor(entry, session, [], others)
+        if (!match || !match.decided) return
         assignSave(entry, session, match, false)
         if (session.remaining === 0) {
             endSession(group)
-        } else if (session.remaining === 1) {
-            var waiting = session.pending.slice()
-            for (var i = 0; i < waiting.length; i++) tryAssign(waiting[i])
+            return
         }
+        // A save and a window fewer: another window's match may be decided now.
+        var waiting = session.pending.slice()
+        for (var i = 0; i < waiting.length; i++) tryAssign(waiting[i])
     }
 
     /**

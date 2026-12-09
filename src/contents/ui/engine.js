@@ -285,22 +285,71 @@ function bestMatch(saves, live, taken, scores, ranks) {
         if (taken[i] || framedUnlike(saves[i], live.framed)) continue
         free = i
         freeCount++
-        var s = saves[i]
-        var dims = (s.width === live.width ? 1 : 0) + (s.height === live.height ? 1 : 0)
         var caption = score(i)
-        var tier
-        if (caption === 100 && dims === 2) tier = 1
-        else if (caption === 100) tier = 2
-        else if (dims === 2) tier = 3
-        else if (caption >= CAPTION_FALLBACK) tier = 4
-        else continue
-        var candidate = { index: i, tier: tier, dims: dims, score: caption, rank: ranks[i] }
+        var tier = matchTier(saves[i], live, caption)
+        if (!tier) continue
+        var candidate = { index: i, tier: tier, dims: sameDims(saves[i], live), score: caption, rank: ranks[i] }
         if (!best || isBetterMatch(candidate, best)) best = candidate
     }
     if (!best && freeCount === 1) {
         return { index: free, tier: 5, dims: 0, score: score(free), rank: ranks[free] }
     }
     return best
+}
+
+/**
+ * @param {Save} save
+ * @param {LiveWindow} live
+ * @returns {number}
+ */
+function sameDims(save, live) {
+    return (save.width === live.width ? 1 : 0) + (save.height === live.height ? 1 : 0)
+}
+
+// The tier (1 to 4, see bestMatch) at which a window could take a save, or 0.
+/**
+ * @param {Save} save
+ * @param {LiveWindow} live
+ * @param {number} caption captionScore of the two
+ * @returns {number}
+ */
+function matchTier(save, live, caption) {
+    var dims = sameDims(save, live)
+    if (caption === 100) return dims === 2 ? 1 : 2
+    if (dims === 2) return 3
+    return caption >= CAPTION_FALLBACK ? 4 : 0
+}
+
+/**
+ * @param {Save} save
+ * @param {LiveWindow} live
+ * @returns {boolean}
+ */
+function couldTake(save, live) {
+    return !framedUnlike(save, live.framed) && matchTier(save, live, captionScore(save.caption, live.caption)) > 0
+}
+
+// Whether waiting (for the window's title, for the app's other windows) can't give the window
+// another save than `match`: its title and size exactly, the last save left, or a save by its
+// title or size that only it could take. A title only alike may still change.
+/**
+ * @param {Save[]} saves
+ * @param {boolean[]} taken
+ * @param {Match} match the window's bestMatch
+ * @param {LiveWindow} live
+ * @param {LiveWindow[]} others the other windows waiting for a save
+ * @returns {boolean}
+ */
+function isDecided(saves, taken, match, live, others) {
+    if (match.tier === 1 || saves.filter(function (s, i) { return !taken[i] }).length === 1) return true
+    if (match.tier > 3) return false
+    for (var i = 0; i < saves.length; i++) {
+        if (i !== match.index && !taken[i] && couldTake(saves[i], live)) return false
+    }
+    for (var j = 0; j < others.length; j++) {
+        if (couldTake(saves[match.index], others[j])) return false
+    }
+    return true
 }
 
 // A window less than half a save's width and height.

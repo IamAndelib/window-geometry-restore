@@ -106,8 +106,8 @@ interface Match {
     score: number
     /** The save's close rank (Engine.closeRanks): equal matches go to the lower. */
     rank: number
-    /** A web app's one-time fallback: the only save with its caption. */
-    only?: boolean
+    /** Set by main.qml matchFor: waiting can't change it (Engine.isDecided). */
+    decided?: boolean
 }
 
 /** What bestMatch compares a window by. */
