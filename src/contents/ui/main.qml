@@ -1640,7 +1640,16 @@ Item {
         for (var id in tracked) {
             var entry = tracked[id]
             var save = entry.held
-            if (!save || !isShownNow(entry.w)) continue
+            if (!save && !entry.pendingTile) continue
+            var shown = isShownNow(entry.w)
+            // A hidden window gets no focus: its time to get it, for its quick tile, starts once it
+            // is shown. Not for one saved maximized, which is maximized after a short wait anyway.
+            var pending = entry.pendingTile
+            if (pending && !pending.maximize) {
+                if (!shown && Date.now() <= pending.until) pending.until = Infinity
+                else if (shown && pending.until === Infinity) pending.until = Date.now() + Engine.RESTORE_TIMEOUT_MS
+            }
+            if (!save || !shown) continue
             dropHeld(entry)
             try {
                 applySave(entry, save, Date.now() + Engine.RESTORE_TIMEOUT_MS)

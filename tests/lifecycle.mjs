@@ -6598,6 +6598,49 @@ test('the timer stops while a restore waits for its window to be shown', () => {
     assert.equal(rt.tickRef().running, false)
 })
 
+test('a window hidden while it waits for focus to go into its quick tile gets its time once shown', () => {
+    for (const [late, tiled] of [[0, true], [Engine.RESTORE_TIMEOUT_MS + 1, false]]) {
+        const rt = buildRuntime()
+        saveTiled(rt, 'doc', makeQuickRoot(outputs[0]).tiles[0])
+        const w = reopen(rt, 'doc')
+        assert.equal(w.tile, null, 'precondition: waiting for focus')
+        otherDesktop()
+        rt.flushLater()
+        advanceClock(rt, 25000)
+        fakeWorkspace._showDesktop(1)
+        rt.flushLater()
+        advanceClock(rt, late)
+        w._activate()
+        assert.equal(w.tile, tiled ? quickRootOf(outputs[0]).tiles[0] : null, late + ' ms after it is shown')
+    }
+})
+
+test('a window hidden after its time for focus ran out does not get it back', () => {
+    const rt = buildRuntime()
+    saveTiled(rt, 'doc', makeQuickRoot(outputs[0]).tiles[0])
+    const w = reopen(rt, 'doc')
+    advanceClock(rt, Engine.RESTORE_TIMEOUT_MS + 1)
+    otherDesktop()
+    rt.flushLater()
+    fakeWorkspace._showDesktop(1)
+    rt.flushLater()
+    w._activate()
+    assert.equal(w.tile, null)
+})
+
+test('a window KWin activates as it shows its desktop goes into its quick tile, however late', () => {
+    const rt = buildRuntime()
+    saveTiled(rt, 'doc', makeQuickRoot(outputs[0]).tiles[0])
+    const w = reopen(rt, 'doc')
+    otherDesktop()
+    rt.flushLater()
+    advanceClock(rt, 25000)
+    w._activate() // before scripts hear of the switch
+    fakeWorkspace._showDesktop(1)
+    rt.flushLater()
+    assert.equal(w.tile, quickRootOf(outputs[0]).tiles[0])
+})
+
 // ---- activities ------------------------------------------------------------------------------
 // An app's windows on each activity are a group of their own, as on each desktop. Tiles and
 // monitors are the same on every activity, so a window sent to another keeps its place.
