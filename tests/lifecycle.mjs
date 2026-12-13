@@ -6415,7 +6415,7 @@ test('unload: a window whose save fails is still disconnected (KWin keeps an unl
 // app never takes a size written then, not even once shown. A restore due then waits.
 
 // `One` (as `prepare` left it) and `Two` saved together, then `One` reopened at another size: its
-// title alone doesn't decide, so it waits for the deadline. `dueWhile` hides it before that.
+// title comes late, as `hide` has hidden it.
 function dueWhile(rt, hide, prepare = () => {}) {
     const one = makeWindow({ cls: 'app', caption: 'One', x: 10, y: 10, width: 800, height: 600 })
     const two = makeWindow({ cls: 'app', caption: 'Two', x: 900, y: 10, width: 700, height: 500 })
@@ -6423,10 +6423,12 @@ function dueWhile(rt, hide, prepare = () => {}) {
     rt.trackWindow(two)
     prepare(one)
     closeAll(one, two)
-    const w = makeWindow({ cls: 'app', caption: 'One', x: 300, y: 300, width: 640, height: 480 })
+    const w = makeWindow({ cls: 'app', caption: 'Starting', x: 300, y: 300, width: 640, height: 480 })
     rt.trackWindow(w)
     assert.equal(w._geometryWrites, 0, 'precondition: waiting for the app\'s other window')
     hide(w)
+    w.caption = 'One'
+    w._emit('captionChanged')
     advanceClock(rt, Engine.RESTORE_TIMEOUT_MS + 1)
     rt.tick()
     return w
@@ -6758,8 +6760,10 @@ test('a window sent to another activity before its restore is not restored', () 
     const one = opened(rt, at(10, { caption: 'One' }))
     const two = opened(rt, at(900, { caption: 'Two', width: 700 }))
     closeAll(one, two)
-    const w = opened(rt, at(300, { caption: 'One', width: 640 }))
+    const w = opened(rt, at(300, { caption: 'Starting', width: 640 }))
     w._moveToActivity('act-2')
+    w.caption = 'One'
+    w._emit('captionChanged')
     advanceClock(rt, Engine.RESTORE_TIMEOUT_MS + 1)
     rt.tick()
     assert.equal(w._geometryWrites, 0)

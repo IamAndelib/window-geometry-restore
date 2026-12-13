@@ -481,8 +481,8 @@ def due_while_hidden(sb, prepare, hide, show):
     b.proc.terminate()
     sb.wait(lambda: sb.saved() and len(sb.saved()["apps"][app]["w"]) == 2, 5, "both saved")
     sb.script_log()
-    sb.open_app(app, "Alpha", size=(640, 400))
-    check(not logged(sb.script_log(), "restored window"), "precondition: waiting for the other window")
+    sb.open_app(app, "Alpha", size=(640, 400), first_title="Starting", retitle_ms=4000)
+    check(not logged(sb.script_log(), "restored window"), "precondition: waiting for its title")
     hide()
     sb.settle(12)
     show()
@@ -498,7 +498,7 @@ def s_restored_while_hidden():
         "desktop": ({"desktops": 2}, lambda sb: sb.go_to_desktop(2), lambda sb: sb.go_to_desktop(1)),
         "desktop, animated": ({"desktops": 2, "animations": True}, lambda sb: sb.go_to_desktop(2), lambda sb: sb.go_to_desktop(1)),
         "activity": ({"activities": 2}, lambda sb: sb.go_to_activity(2), lambda sb: sb.go_to_activity(1)),
-        "minimized": ({}, lambda sb: sb.probe("win('Alpha').minimized = true; return 1"), lambda sb: sb.probe("win('Alpha').minimized = false; return 1")),
+        "minimized": ({}, lambda sb: sb.probe("win('Starting').minimized = true; return 1"), lambda sb: sb.probe("win('Alpha').minimized = false; return 1")),
     }
     for way, (config, hide, show) in ways.items():
         with sandbox(outputs=1, **config) as sb:
