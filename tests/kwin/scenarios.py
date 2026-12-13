@@ -538,6 +538,114 @@ def s_opens_hidden_restored_at_once():
         check(rect(w) == (100, 100, 900, 600), "restored while hidden: %s" % (rect(w),))
 
 
+ON_1, ON_2 = (100, 100, 900, 600), (900, 350, 800, 500)
+
+
+def on_both_activities(sb, app):
+    """One on activity 1 at ON_1, Two on activity 2 at ON_2. Returns both apps."""
+    apps = []
+    for number, title, place in ((1, "One", ON_1), (2, "Two", ON_2)):
+        sb.go_to_activity(number)
+        apps.append(sb.open_app(app, title, size=client_size((0, 0) + place[2:])))
+        sb.set_geometry(title, *place)
+        check(sb.window(title)["activities"] == [sb.activities[number - 1]], "precondition: %s on activity %d" % (title, number))
+    return apps
+
+
+def s_activity_open_beside_other_activity():
+    """An app open on one activity and opened on another on the same monitor: a first window
+    there, restored, as on another desktop."""
+    app = "org.example.alpha"
+    with sandbox(outputs=1, activities=2) as sb:
+        a = sb.open_app(app, "Alpha")
+        sb.set_geometry("Alpha", *ON_1)
+        a.close()
+        sb.settle(2)
+        sb.open_app(app, "Other")
+        sb.set_geometry("Other", *ON_2)
+        sb.go_to_activity(2)
+        sb.open_app(app, "Alpha", size=(640, 400))
+        check(rect(sb.window("Alpha")) == ON_1, "restored on activity 2: %s" % (rect(sb.window("Alpha")),))
+        check(rect(sb.window("Other")) == ON_2, "the other stays: %s" % (rect(sb.window("Other")),))
+
+
+def s_activity_close_is_saved():
+    """Closed on one activity while the app is open on another on the same monitor: saved then."""
+    app = "org.example.alpha"
+    with sandbox(outputs=1, activities=2) as sb:
+        one, two = on_both_activities(sb, app)
+        two.close()
+        sb.wait(lambda: sb.saved() and "Two" in [x["c"] for x in sb.saved()["apps"].get(app, {"w": []})["w"]], 4, "Two saved")
+        sb.open_app(app, "Two", size=(640, 400))
+        check(rect(sb.window("Two")) == ON_2, "reopened there: %s" % (rect(sb.window("Two")),))
+
+
+def s_activity_sent_away():
+    """The app's only window sent to another activity: it stays where it is, and the app's next
+    window on the first activity is restored."""
+    app = "org.example.alpha"
+    with sandbox(outputs=1, activities=2) as sb:
+        a = sb.open_app(app, "Alpha")
+        sb.set_geometry("Alpha", *ON_1)
+        a.close()
+        sb.settle(2)
+        sb.open_app(app, "Alpha")
+        sb.probe("win('Alpha').activities = [%r]; return 1" % sb.activities[1])
+        sb.settle(0.5)
+        check(sb.window("Alpha")["activities"] == [sb.activities[1]] and rect(sb.window("Alpha")) == ON_1, "sent, not moved: %s" % sb.window("Alpha"))
+        sb.open_app(app, "Next", size=(640, 400))
+        check(rect(sb.window("Next")) == ON_1, "restored on activity 1: %s" % (rect(sb.window("Next")),))
+
+
+def s_activity_logout():
+    """A logout with an app's windows on two activities of one desktop: both are saved, and come
+    back at the next login."""
+    app = "org.example.alpha"
+    with sandbox(outputs=1, activities=2) as sb:
+        on_both_activities(sb, app)
+        sb.restart_kwin()
+        check(sorted(x["c"] for x in sb.saved()["apps"][app]["w"]) == ["One", "Two"], "both saved: %s" % sb.saved()["apps"][app])
+        for number, title, place in ((1, "One", ON_1), (2, "Two", ON_2)):
+            sb.go_to_activity(number)
+            sb.open_app(app, title, size=client_size((0, 0) + place[2:]))
+            check(rect(sb.window(title)) == place, "%s: %s" % (title, rect(sb.window(title))))
+
+
+def s_activity_removed():
+    """An activity added or removed while windows are open moves none of them, and they are saved
+    when they close."""
+    app = "org.example.alpha"
+    with sandbox(outputs=1, activities=2) as sb:
+        one, two = on_both_activities(sb, app)
+        sb.go_to_activity(1)
+        sb.activity_service("AddActivity", "Third")
+        sb.settle(0.5)
+        sb.activity_service("RemoveActivity", sb.activities[1])
+        sb.settle(1)
+        check(sb.window("Two")["activities"] == [], "precondition: Two on all activities")
+        check((rect(sb.window("One")), rect(sb.window("Two"))) == (ON_1, ON_2), "not moved")
+        one.proc.terminate()
+        two.proc.terminate()
+        sb.wait(lambda: sb.saved() and len(sb.saved()["apps"].get(app, {"w": []})["w"]) == 2, 5, "both saved")
+
+
+def s_activity_tile_after_maximize():
+    """Maximized from a tile, sent to another activity, restored: back in the tile, which is the
+    desktop's on every activity."""
+    with sandbox(outputs=1, activities=2) as sb:
+        sb.open_app("org.example.alpha", "Alpha")
+        tile_left_at(sb, "Alpha", 0.65)
+        tiled = rect(sb.window("Alpha"))
+        sb.probe("win('Alpha').setMaximize(true, true); return 1")
+        sb.settle(0.8)
+        sb.probe("win('Alpha').activities = [%r]; return 1" % sb.activities[1])
+        sb.go_to_activity(2)
+        sb.probe("win('Alpha').setMaximize(false, false); return 1")
+        sb.settle(0.8)
+        w = sb.window("Alpha")
+        check(w["tile"] and near(rect(w), tiled), "back in the tile: %s %s, was %s" % (w["tile"], rect(w), tiled))
+
+
 def s_tiled_sent_to_other_monitor():
     """Quick-tiled left on monitor 1, sent to monitor 2 with KWin's "Window to next screen":
     reopened, it is tiled left on monitor 2, and a drag out gives back its pre-tile size."""
@@ -1881,6 +1989,12 @@ SCENARIOS = [
     s_restored_while_hidden,
     s_restored_while_hidden_maximized_or_tiled,
     s_opens_hidden_restored_at_once,
+    s_activity_open_beside_other_activity,
+    s_activity_close_is_saved,
+    s_activity_sent_away,
+    s_activity_logout,
+    s_activity_removed,
+    s_activity_tile_after_maximize,
     s_tiled_sent_to_other_monitor,
     s_quick_tiled_window_on_unplugged_monitor,
     s_tiled_then_maximized,

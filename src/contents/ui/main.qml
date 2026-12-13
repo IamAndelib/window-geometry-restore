@@ -48,7 +48,7 @@ Item {
     // each monitor's part until the app's next close on that monitor (or of a window placed from
     // it), so a crash or power loss still restores the last layout.
     property var store: Engine.newState()
-    // Runtime, per group (Group: an app on one desktop key, see desktopKeyOf) with open windows.
+    // Runtime, per group (Group: an app on one desktop and activity, see placeKeyOf) with open windows.
     property var live: ({})
     // Runtime, per window id (Entry):
     // - `home`: the window's geometry on its own monitor: the last one seen while not away (see
@@ -251,9 +251,31 @@ Item {
         return String(desktops[0].id)
     }
 
+    // The activity a window belongs to: the activity's id when the window is on exactly one of
+    // several, '*' when it is on all or several. Also with a single activity: windows opened before
+    // the activity service runs are on all of them, later ones on that one, and all are one app's.
+    /**
+     * @param {KWindow} w
+     * @returns {string}
+     */
+    function activityKeyOf(w) {
+        var activities = w.activities || []
+        return (Workspace.activities || []).length > 1 && activities.length === 1 ? String(activities[0]) : '*'
+    }
+
+    // Where a window is, for what runs independently: an app's windows on one desktop and activity
+    // are a group.
+    /**
+     * @param {Entry} entry
+     * @returns {string}
+     */
+    function placeKeyOf(entry) {
+        return entry.desktopKey + '\n' + entry.activityKey
+    }
+
     // Where a group's layout is kept: its desktop key, or, with desktops not remembered
-    // separately, the key all desktops share. Runtime groups stay per desktop either way, so a
-    // window on another desktop than the app's running windows is still a first window there.
+    // separately, the key all desktops share. Runtime groups stay per desktop and activity either way,
+    // so a window on another than the app's running windows is still a first window there.
     /**
      * @param {string} desktopKey
      * @returns {string}
@@ -262,7 +284,7 @@ Item {
         return perDesktop ? desktopKey : Engine.SHARED_KEY
     }
 
-    // Puts a tracked window in the group of its app on its current desktop key.
+    // Puts a tracked window in the group of its app on its current desktop and activity.
     /**
      * @param {Entry} entry
      * @returns {Group}
@@ -270,12 +292,14 @@ Item {
     function joinGroup(entry) {
         var w = entry.w
         entry.desktopKey = desktopKeyOf(w)
-        entry.groupKey = entry.cls + '\n' + entry.desktopKey
+        entry.activityKey = activityKeyOf(w)
+        entry.groupKey = entry.cls + '\n' + placeKeyOf(entry)
         // x11DesktopNumber is KWin's name for a desktop's position, on Wayland too.
-        entry.label = entry.cls + (entry.desktopKey === '*' ? ' (all desktops)' : ' (desktop ' + w.desktops[0].x11DesktopNumber + ')')
+        entry.label = entry.cls + ' (' + (entry.desktopKey === '*' ? 'all desktops' : 'desktop ' + w.desktops[0].x11DesktopNumber) +
+            (entry.activityKey === '*' ? '' : ', activity ' + entry.activityKey.slice(0, 8)) + ')'
         if (!live[entry.groupKey]) {
             live[entry.groupKey] = {
-                key: entry.groupKey, cls: entry.cls, desktopKey: entry.desktopKey, layoutKey: layoutKeyOf(entry.desktopKey), label: entry.label,
+                key: entry.groupKey, cls: entry.cls, placeKey: placeKeyOf(entry), layoutKey: layoutKeyOf(entry.desktopKey), label: entry.label,
                 legacyCls: entry.resourceClass !== entry.cls ? entry.resourceClass : null,
                 open: [], buffer: [], session: null, settled: false, borrowed: null
             }
@@ -289,7 +313,7 @@ Item {
     // and the app's window then opened at its size. A window opening soon after (HANDOFF_MS) is
     // the one it handed over to if it is the same app (app key or window class: a KWin rule can
     // give an app's windows their own desktop file names, as for LibreOffice's components) on the
-    // same desktop, no other window of the app is open (it is starting), and it comes from the
+    // same desktop and activity, no other window of the app is open (it is starting), and it comes from the
     // same process, or the closed window couldn't be resized, as a splash screen can't
     // (LibreOffice's comes from another process on a first start). That save is
     // undone: the app's layout is again what it was before. The closed window was untouched,
@@ -302,7 +326,7 @@ Item {
         var undone = false
         for (var i = handoffs.length - 1; i >= 0; i--) {
             var h = handoffs[i]
-            if (h.desktopKey !== entry.desktopKey || !isAppOf(entry, h)) continue
+            if (h.placeKey !== placeKeyOf(entry) || !isAppOf(entry, h)) continue
             if (!h.from.fixedSize && !(h.from.pid > 0 && h.from.pid === entry.w.pid)) continue
             var running = false
             for (var id in tracked) {
@@ -334,7 +358,7 @@ Item {
         return entry.cls === h.cls || entry.resourceClass === h.from.resourceClass
     }
 
-    // Takes a window out of its group when it moves to another desktop or app. Closes buffered
+    // Takes a window out of its group when it moves to another desktop, activity or app. Closes buffered
     // there are completed if it leaves a monitor without the app's windows. Returns whether the
     // window was still waiting for its restore in that group.
     /**
@@ -351,8 +375,6 @@ Item {
         }
         if (old.buffer.length && finalizeLeftMonitors(old)) persist()
         if (!old.open.length) delete live[old.key]
-        entry.provisional = null
-        cancelPendingTile(entry)
         return waiting
     }
 
@@ -382,14 +404,14 @@ Item {
         var cls = predicted || named
         /** @type {Entry} */
         var entry = {
-            id: id, w: w, cls: cls, resourceClass: resourceClass, desktopKey: '', groupKey: '', label: cls,
+            id: id, w: w, cls: cls, resourceClass: resourceClass, desktopKey: '', activityKey: '', groupKey: '', label: cls,
             assigned: !!adopted, userPlaced: false, provisional: null, openedAt: adopted ? 0 : Date.now(),
             opened: adopted ? null : { x: Math.round(w.x), y: Math.round(w.y), w: Math.round(w.width), h: Math.round(w.height) }, restoredFrom: null, placedFrom: null, dialog: null, framed: null, unmaximizedUntil: 0,
             openedKey: named, openingCaption: caption, learnedAs: null, learnings: 0, prediction: predicted ? { from: named, until: Date.now() + Engine.PREDICTION_MS } : null,
             home: null, tile: null, free: null, pendingTile: null, opening: true, held: null,
             maxTile: null, draggedMaxTile: null, swapping: false, requestedMode: Number(w.maximizeMode) || 0, floatingTarget: null,
             captionHandler: null, moveHandler: null, geometryHandler: null, tileHandler: null,
-            desktopsHandler: null, outputHandler: null, desktopFileHandler: null, minimizedHandler: null,
+            desktopsHandler: null, activitiesHandler: null, outputHandler: null, desktopFileHandler: null, minimizedHandler: null,
             maximizeHandler: null, maximizedHandler: null, moveFinishedHandler: null
         }
         tracked[id] = entry
@@ -399,6 +421,7 @@ Item {
         entry.geometryHandler = connectSignal(w, 'frameGeometryChanged', function () { noteGeometry(id) })
         entry.tileHandler = connectSignal(w, 'tileChanged', function () { noteTile(id) })
         entry.desktopsHandler = connectSignal(w, 'desktopsChanged', function () { onDesktopsChanged(id) })
+        entry.activitiesHandler = connectSignal(w, 'activitiesChanged', function () { onActivitiesChanged(id) })
         entry.outputHandler = connectSignal(w, 'outputChanged', function () { onOutputChanged(id) })
         entry.desktopFileHandler = connectSignal(w, 'desktopFileNameChanged', function () { onAppKeyChanged(id) })
         entry.maximizeHandler = connectSignal(w, 'maximizedAboutToChange', function (mode) { onMaximizeAboutToChange(id, Number(mode)) })
@@ -482,6 +505,7 @@ Item {
         // Sent elsewhere by the user: not as the script left it (Engine.keepsPlacement).
         entry.opened = null
         dropHeld(entry)
+        entry.provisional = null
         // Waiting to be tiled and maximized: maximized, as it would have been without the tile.
         dropPendingTile(entry)
         // Maximized from a tile on the desktop it left (onMaxTileLeft), checked once it has its new key.
@@ -493,6 +517,34 @@ Item {
         }
         joinGroup(entry).settled = true
         dbg('window of ' + label + ' moved, now in ' + entry.label)
+    }
+
+    // A window sent to another activity joins the app's group there, as on another desktop. Tiles
+    // and monitors are the same on every activity, so a tile waited for or maximized from stays,
+    // and so does a place on a missing screen or one waiting until the window is shown.
+    /**
+     * @param {string} id
+     */
+    function onActivitiesChanged(id) {
+        var entry = tracked[id]
+        if (!entry) return
+        if (entry.held) onShownChanged()
+        if (activityKeyOf(entry.w) === entry.activityKey) return
+        var label = entry.label
+        // Sent elsewhere by the user: not as the script left it (Engine.keepsPlacement).
+        entry.opened = null
+        if (leaveGroup(entry)) {
+            entry.assigned = true
+            log(label + ': window moved to another activity before its restore, not restoring it')
+        }
+        joinGroup(entry).settled = true
+        dbg('window of ' + label + ' is on another activity, now in ' + entry.label)
+    }
+
+    // The first activity added beside the only one, or the last but one removed: that decides
+    // whether windows' activities count (activityKeyOf).
+    function onActivityListChanged() {
+        for (var id in tracked) onActivitiesChanged(id)
     }
 
     // KWin reports a window's new monitor after moving it. A user move can leave a monitor without
@@ -526,6 +578,7 @@ Item {
         disconnectSignal(entry.w, 'frameGeometryChanged', entry.geometryHandler)
         disconnectSignal(entry.w, 'tileChanged', entry.tileHandler)
         disconnectSignal(entry.w, 'desktopsChanged', entry.desktopsHandler)
+        disconnectSignal(entry.w, 'activitiesChanged', entry.activitiesHandler)
         disconnectSignal(entry.w, 'outputChanged', entry.outputHandler)
         disconnectSignal(entry.w, 'desktopFileNameChanged', entry.desktopFileHandler)
         disconnectSignal(entry.w, 'maximizedAboutToChange', entry.maximizeHandler)
@@ -575,6 +628,8 @@ Item {
         // Waiting to be tiled and maximized, and the restore stays: maximized, as it would have been.
         if (!(fresh && from)) dropPendingTile(entry)
         var waiting = leaveGroup(entry)
+        entry.provisional = null
+        cancelPendingTile(entry)
         // Waiting to be shown: the old app's restore hasn't touched it.
         if (fresh && from && !entry.held) undoRestore(entry, from)
         dropHeld(entry)
@@ -886,7 +941,7 @@ Item {
             // user's layout, the save it waited for is.
             if (entry.held) {
                 return Engine.makeSave(Object.assign({}, entry.held, {
-                    caption: Engine.openingTitle(w.caption), closedAt: nextCloseTime(), closedOn: entry.desktopKey
+                    caption: Engine.openingTitle(w.caption), closedAt: nextCloseTime(), closedOn: placeKeyOf(entry)
                 }))
             }
             if (w.fullScreen || !(w.width >= 1) || !(w.height >= 1)) return null
@@ -932,7 +987,7 @@ Item {
             fields.framed = entry.framed
             // When it closed, in close order (equal matches are ranked by it: Engine.closeRanks).
             fields.closedAt = nextCloseTime()
-            fields.closedOn = entry.desktopKey
+            fields.closedOn = placeKeyOf(entry)
             // The tile as last seen while the window was open: on close, KWin lets go of the window
             // before scripts hear of it, and resets the quick-tile split if no quick tile is used.
             var current = away ? null : describeTile(w.tile)
@@ -1016,8 +1071,8 @@ Item {
     // The windows that closed together on one monitor (each within BURST_MS of the next) become
     // that monitor's part of the group's layout (layoutKeyOf), or of the latest layout it
     // restored from (borrowed). Other monitors keep theirs, except the saves these windows were
-    // placed from: a window moved here keeps no save where it left. Desktops sharing a layout
-    // close their groups one after another (a logout): the windows other desktops closed on this
+    // placed from: a window moved here keeps no save where it left. Desktops and activities sharing a
+    // layout close their groups one after another (a logout): the windows others closed on this
     // monitor in the same burst stay part of it.
     /**
      * @param {Group} group
@@ -1054,8 +1109,8 @@ Item {
         for (var k = 0; layout && k < layout.saves.length; k++) {
             var save = layout.saves[k]
             if (sameMonitor(save.output, monitor)) {
-                // Another desktop's close: this group's own earlier ones are replaced, as always.
-                if (sharedBurst.indexOf(save) !== -1 && save.closedOn !== group.desktopKey && replaced.indexOf(save) === -1) kept.push(save)
+                // Another desktop's or activity's close: this group's own earlier ones are replaced, as always.
+                if (sharedBurst.indexOf(save) !== -1 && save.closedOn !== group.placeKey && replaced.indexOf(save) === -1) kept.push(save)
                 continue
             }
             // By identity: the store keeps a layout's save objects while the script runs (recordLayout
@@ -1075,7 +1130,7 @@ Item {
         if (handoff && before) {
             pruneHandoffs(Date.now())
             handoffs.push({
-                from: handoff, cls: group.cls, desktopKey: group.desktopKey, layoutKey: group.layoutKey, caption: saves[0].caption,
+                from: handoff, cls: group.cls, placeKey: group.placeKey, layoutKey: group.layoutKey, caption: saves[0].caption,
                 until: Date.now() + Engine.HANDOFF_MS, recorded: recorded, before: before
             })
         }
@@ -2994,6 +3049,10 @@ Item {
 
         function onCurrentDesktopChanged() {
             root.onShownChanged()
+        }
+
+        function onActivitiesChanged() {
+            root.onActivityListChanged()
         }
 
         function onCurrentActivityChanged() {

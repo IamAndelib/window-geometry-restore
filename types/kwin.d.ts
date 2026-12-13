@@ -57,7 +57,8 @@ interface KTileManager {
 /** The window signals the script connects to. */
 type KWindowSignal = 'interactiveMoveResizeStarted' | 'frameGeometryChanged' | 'tileChanged' |
     'desktopsChanged' | 'outputChanged' | 'desktopFileNameChanged' | 'captionChanged' | 'activeChanged' |
-    'maximizedAboutToChange' | 'maximizedChanged' | 'interactiveMoveResizeFinished' | 'minimizedChanged'
+    'maximizedAboutToChange' | 'maximizedChanged' | 'interactiveMoveResizeFinished' | 'minimizedChanged' |
+    'activitiesChanged'
 
 interface KWindow {
     readonly internalId: string
@@ -111,6 +112,7 @@ interface KWindow {
     readonly frameGeometryChanged: KSignal
     readonly tileChanged: KSignal
     readonly desktopsChanged: KSignal
+    readonly activitiesChanged: KSignal
     readonly minimizedChanged: KSignal
     readonly outputChanged: KSignal
     readonly desktopFileNameChanged: KSignal
@@ -139,6 +141,8 @@ type KWorkspace = {
     readonly activeWindow: KWindow | null
     readonly activeScreen: KOutput | null
     readonly currentDesktop: KVirtualDesktop
+    /** Their ids. One null id while the activity service isn't running. */
+    readonly activities: string[]
     /** The current activity's id; '' while the activity service isn't running. */
     readonly currentActivity: string
     readonly cursorPos: KPoint
