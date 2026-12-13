@@ -720,6 +720,75 @@ def s_per_desktop_and_activity_login():
             check(rect(sb.window(title)) == place, "%s: %s, was %s" % (title, rect(sb.window(title)), place))
 
 
+PLACEMENTS = ("Smart", "Maximizing", "Random", "Centered", "ZeroCornered", "UnderMouse")
+
+
+def s_window_placements():
+    """Every KWin window placement (System Settings, Window Behavior): nothing saved, KWin's
+    placement stays; saved floating, restored, also at a login. Maximizing opens every window
+    maximized."""
+    app, place = "org.example.alpha", (137, 211, 900, 600)
+    for placement in PLACEMENTS:
+        with sandbox(outputs=1, windows_config={"Placement": placement}) as sb:
+            a = sb.open_app(app, "Alpha", size=(640, 400))
+            w = sb.window("Alpha")
+            check(w["maximized"] == (3 if placement == "Maximizing" else 0), "%s, nothing saved: %s" % (placement, w))
+            sb.probe("win('Alpha').setMaximize(false, false); return 1")
+            sb.settle(0.5)
+            sb.set_geometry("Alpha", *place)
+            a.close()
+            sb.wait(lambda: sb.saved() and app in sb.saved()["apps"], 4, "saved")
+            sb.open_app(app, "Alpha", size=(640, 400))
+            w = sb.window("Alpha")
+            check(rect(w) == place and not w["maximized"], "%s: %s" % (placement, w))
+            sb.restart_kwin()
+            sb.open_app(app, "Alpha", size=(640, 400))
+            w = sb.window("Alpha")
+            check(rect(w) == place and not w["maximized"], "%s, after a login: %s" % (placement, w))
+
+
+def s_placed_maximized():
+    """KWin's placement Maximizing: a window saved in a custom or quick tile, or on monitor 2,
+    goes back there; one saved maximized stays so and un-maximizes to its normal size."""
+    app, place = "org.example.alpha", (2137, 211, 900, 600)
+    ways = {
+        "monitor 2": lambda sb: None,
+        "maximized": lambda sb: sb.probe("win('Alpha').setMaximize(true, true); return 1"),
+        "custom tile": lambda sb: sb.probe("var w = win('Alpha'); workspace.rootTile(w.output, workspace.currentDesktop).tiles[1].manage(w); return 1"),
+        "quick tile": lambda sb: tile_left_at(sb, "Alpha", 0.6),
+    }
+    for way, prepare in ways.items():
+        with sandbox(outputs=2, windows_config={"Placement": "Maximizing"}) as sb:
+            sb.pointer.move(500, 500)
+            a = sb.open_app(app, "Alpha", size=(640, 400))
+            sb.probe("win('Alpha').setMaximize(false, false); return 1")
+            sb.settle(0.5)
+            sb.set_geometry("Alpha", *place)
+            prepare(sb)
+            sb.settle(0.6)
+            before = sb.window("Alpha")
+            a.close()
+            sb.wait(lambda: sb.saved() and app in sb.saved()["apps"], 4, "saved")
+            sb.open_app(app, "Alpha", size=(640, 400), settle=1.5)
+            w = sb.window("Alpha")
+            check(near(rect(w), rect(before)) and all(w[k] == before[k] for k in ("maximized", "tile", "output")), "%s: %s, was %s" % (way, w, before))
+            if way != "monitor 2":
+                sb.probe("var w = win('Alpha'); if (w.tile) w.tile = null; else w.setMaximize(false, false); return 1")
+                sb.settle(0.6)
+                check(rect(sb.window("Alpha")) == place, "%s, its normal size after: %s" % (way, rect(sb.window("Alpha"))))
+
+
+def s_app_opens_maximized_with_other_placement():
+    """With another placement, a window its app opens maximized is left so, as before."""
+    with sandbox(outputs=1, windows_config={"Placement": "Centered"}) as sb:
+        a = sb.open_app("org.example.alpha", "Alpha")
+        sb.set_geometry("Alpha", 137, 211, 900, 600)
+        a.close()
+        sb.settle(2)
+        sb.open_app("org.example.alpha", "Alpha", maximized=True)
+        check(sb.window("Alpha")["maximized"] == 3, "left maximized: %s" % sb.window("Alpha"))
+
+
 def s_tiled_sent_to_other_monitor():
     """Quick-tiled left on monitor 1, sent to monitor 2 with KWin's "Window to next screen":
     reopened, it is tiled left on monitor 2, and a drag out gives back its pre-tile size."""
@@ -2072,6 +2141,9 @@ SCENARIOS = [
     s_activities_closed_apart,
     s_activities_alike_after_login,
     s_per_desktop_and_activity_login,
+    s_window_placements,
+    s_placed_maximized,
+    s_app_opens_maximized_with_other_placement,
     s_tiled_sent_to_other_monitor,
     s_quick_tiled_window_on_unplugged_monitor,
     s_tiled_then_maximized,

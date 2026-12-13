@@ -41,7 +41,7 @@ const extracted = extractFunctions(qml)
 const REQUIRED_FUNCTIONS = [
     'log', 'dbg', 'logOnce', 'removeFromArray', 'connectSignal', 'disconnectSignal',
     'loadConfig', 'loadPersisted', 'persist', 'followSavedCloses', 'nextCloseTime',
-    'isValidWindow', 'desktopKeyOf', 'activityKeyOf', 'placeKeyOf', 'layoutKeyOf', 'joinGroup', 'handOff', 'pruneHandoffs', 'isAppOf', 'leaveGroup', 'trackWindow', 'placeNewWindow', 'geometryRuleOf', 'onDesktopsChanged', 'onActivitiesChanged', 'onActivityListChanged',
+    'isValidWindow', 'desktopKeyOf', 'activityKeyOf', 'placeKeyOf', 'layoutKeyOf', 'joinGroup', 'handOff', 'pruneHandoffs', 'isAppOf', 'leaveGroup', 'trackWindow', 'placeNewWindow', 'readConfigFile', 'placesMaximized', 'geometryRuleOf', 'onDesktopsChanged', 'onActivitiesChanged', 'onActivityListChanged',
     'onOutputChanged', 'untrack', 'onAppKeyChanged', 'isOwnTitle', 'undoRestore',
     'geometryOf', 'copyGeometry', 'describeTile', 'isAway', 'isMaximized', 'isMaximizedLike', 'noteTile', 'noteGeometry',
     'onCurrentMonitor', 'waitingQuickTile', 'snapshotWindow', 'releaseWindow', 'finalizeLeftMonitors', 'finalizeMonitor', 'burstBefore',
@@ -49,7 +49,7 @@ const REQUIRED_FUNCTIONS = [
     'startSessionFor', 'startSession', 'extendSession', 'closeSession', 'joinSession', 'watchCaption', 'unwatchCaption',
     'onUserMoveResize', 'dialogSizeOf', 'framedOf', 'matchFor', 'tryAssign', 'assignSave', 'endSession',
     'isShownNow', 'holdRestore', 'dropHeld', 'onShownChanged', 'restoreShown',
-    'canPlace', 'fitLength', 'targetFor', 'rectEquals', 'dropRetries', 'setGeometry', 'notePlacement', 'moveOntoOutput', 'applySave', 'applyMaximized', 'reapplyProvisional',
+    'canPlace', 'fitLength', 'targetFor', 'rectEquals', 'dropRetries', 'setGeometry', 'notePlacement', 'moveOntoOutput', 'applySave', 'unmaximizePlaced', 'applyMaximized', 'reapplyProvisional',
     'percentText', 'rootTileFor', 'isTileAt', 'findCustomTile', 'quickRootFor', 'planTile', 'startTile', 'quickTileWhenActive',
     'restoreQuickSplit', 'cancelPendingTile', 'dropPendingTile', 'maximizeAfterTile',
     'isX11Window', 'tileAreaOf', 'tileOutputOf', 'otherQuickTileHeld', 'maxTileUsable', 'onMaximizeAboutToChange', 'setMaxTileAside',
@@ -567,7 +567,7 @@ function makeWindow(fields) {
 
 // `rules`: the user's kwinrulesrc as QSettings reads it ({ 'rules': 'id', 'id/wmclass': ... }),
 // or null for no rules file.
-function buildRuntime(initialBlob = '{}', config = {}, rules = null) {
+function buildRuntime(initialBlob = '{}', config = {}, rules = null, kwinrc = null) {
     fakeKWin.config = config
     fakeWorkspace.activeWindow = null
     fakeWorkspace.currentDesktop = fakeWorkspace.desktops[0]
@@ -596,22 +596,23 @@ function buildRuntime(initialBlob = '{}', config = {}, rules = null) {
                 }
                 return timer
             }
-            assert.match(source, /^import QtCore; Settings \{ location: "file:\/\/\/sandbox\/kwinrulesrc" \}$/)
+            const [, name] = source.match(/^import QtCore; Settings \{ location: "file:\/\/\/sandbox\/(kwinrulesrc|kwinrc)" \}$/)
+            const content = name === 'kwinrc' ? kwinrc : rules
             // QSettings splits a value at commas; QML hands the list over as a sequence object.
             const read = (key) => {
-                const v = rules[key]
+                const v = content[key]
                 if (typeof v !== 'string' || v.indexOf(',') === -1) return v
                 const items = v.split(',').map((x) => x.trim())
                 return Object.assign(Object.create({}), items, { length: items.length })
             }
-            const file = { destroyed: false, value: (key, fallback) => (key in rules ? read(key) : fallback), destroy() { this.destroyed = true } }
+            const file = { destroyed: false, value: (key, fallback) => (key in content ? read(key) : fallback), destroy() { this.destroyed = true } }
             rulesFiles.push(file)
             return file
         }
     }
     const StandardPaths = {
         GenericConfigLocation: 13,
-        locate: (location, name) => (location === 13 && name === 'kwinrulesrc' && rules ? 'file:///sandbox/kwinrulesrc' : '')
+        locate: (location, name) => (location === 13 && { kwinrulesrc: rules, kwinrc }[name] ? 'file:///sandbox/' + name : '')
     }
 
     const Workspace = fakeWorkspace
@@ -6988,4 +6989,107 @@ test('the windows loaded are counted per activity too', () => {
     rt.shutdown()
     rt = twoActivities(rt.blobRef())
     assert.ok(rt.getLogs().some((l) => l.includes('loaded 2 saved window(s)')), rt.getLogs()[0])
+})
+
+// ---- KWin's window placement set to Maximized --------------------------------------------------
+// KWin maximizes every new window then, as if the app had asked for it.
+const PLACES_MAXIMIZED = { 'Windows/Placement': 'Maximizing' }
+// The app's window as KWin opens it, saved as `save` at its last close.
+function opensMaximized(save, { kwinrc = PLACES_MAXIMIZED, mode = 3, adopted = false } = {}) {
+    const blob = savedLayouts({ app: [{ c: 'Doc', x: 100, y: 50, w: 900, h: 700, o: null, ...save }] })
+    const rt = buildRuntime(blob, {}, null, kwinrc)
+    const w = makeWindow({ cls: 'app', caption: 'Doc', x: 0, y: 0, width: 1920, height: 1080 })
+    w.maximizeMode = mode
+    rt.trackWindow(w, adopted)
+    return { rt, w }
+}
+
+test('placed maximized by KWin: a window saved floating is restored', () => {
+    const { rt, w } = opensMaximized({})
+    assert.equal(w.maximizeMode, 0)
+    assert.deepEqual(frameOf(w), [100, 50, 900, 700])
+    assert.ok(rt.rulesFiles.length && rt.rulesFiles.every((f) => f.destroyed), 'KWin\'s config was read, then let go')
+})
+
+test('placed maximized by KWin: restored also when the app takes the un-maximize later (Wayland)', () => {
+    const blob = savedLayouts({ app: [{ c: 'Doc', x: 100, y: 50, w: 900, h: 700, o: null }] })
+    const rt = buildRuntime(blob, {}, null, PLACES_MAXIMIZED)
+    const w = makeWindow({ cls: 'app', caption: 'Doc', x: 0, y: 0, width: 1920, height: 1080 })
+    w.maximizeMode = 3
+    w._async = true
+    w._asyncMaximize = true
+    rt.trackWindow(w)
+    rt.tick()
+    assert.equal(w.maximizeMode, 3, 'precondition: not followed yet')
+    w._confirmPending()
+    w._commit()
+    rt.tick()
+    assert.equal(w.maximizeMode, 0)
+    assert.deepEqual(frameOf(w), [100, 50, 900, 700])
+})
+
+test('placed maximized by KWin: a tiled window goes back into its tile', () => {
+    const rt = buildRuntime('{}', {}, null, PLACES_MAXIMIZED)
+    const layout = makeCustomRoot(outputs[0])
+    fakeWorkspace._customRoots.set(outputs[0], layout)
+    saveTiled(rt, 'doc', layout.tiles[1].tiles[0])
+    const w = makeWindow({ cls: 'doc', caption: 'Doc', x: 0, y: 0, width: 1920, height: 1080 })
+    w.maximizeMode = 3
+    rt.trackWindow(w)
+    assert.equal(w.tile, layout.tiles[1].tiles[0])
+    assert.equal(w.maximizeMode, 0)
+})
+
+test('placed maximized by KWin: a window saved maximized stays so, with its normal size to return to', () => {
+    const { w } = opensMaximized({ max: 3 })
+    assert.equal(w.maximizeMode, 3)
+    assert.deepEqual(w._maxRestore, { x: 100, y: 50, width: 900, height: 700 })
+})
+
+test('opened maximized otherwise (by the app, with another placement or none set; one way; before the script): left so', () => {
+    for (const opening of [{ kwinrc: null }, { kwinrc: {} }, { kwinrc: { 'Windows/Placement': 'Centered' } }, { mode: 1 }, { adopted: true }]) {
+        const { w } = opensMaximized({}, opening)
+        assert.equal(w.maximizeMode, opening.mode || 3, JSON.stringify(opening))
+        assert.equal(w._geometryWrites, 0, JSON.stringify(opening))
+    }
+})
+
+test('placed maximized by KWin: one the user maximized again meanwhile stays maximized', () => {
+    // Two saved alike: the window waits for its restore.
+    const blob = savedLayouts({ app: [{ c: 'One', x: 100, y: 50, w: 900, h: 700, o: null }, { c: 'Two', x: 900, y: 50, w: 900, h: 700, o: null }] })
+    const rt = buildRuntime(blob, {}, null, PLACES_MAXIMIZED)
+    const w = makeWindow({ cls: 'app', caption: 'Loading', x: 0, y: 0, width: 1920, height: 1080 })
+    w.maximizeMode = 3
+    rt.trackWindow(w)
+    w.setMaximize(false, false)
+    w.setMaximize(true, true)
+    w.caption = 'One'
+    w._emit('captionChanged')
+    rt.flushLater()
+    advanceClock(rt, Engine.RESTORE_TIMEOUT_MS + 1)
+    rt.tick()
+    assert.equal(w.maximizeMode, 3)
+})
+
+test('placed maximized by KWin: renamed to an app with nothing saved, it is maximized again, as KWin opened it', () => {
+    const rt = buildRuntime(savedLayouts({ [CHROME]: [{ c: 'Google Chrome', x: 40, y: 40, w: 945, h: 693, o: null }] }), {}, null, PLACES_MAXIMIZED)
+    const app = makeWindow({ cls: CHROME, caption: 'Google Chrome', x: 0, y: 0, width: 1920, height: 1080 })
+    app.maximizeMode = 3
+    rt.trackWindow(app)
+    assert.equal(app.maximizeMode, 0, 'precondition: restored as the browser')
+    renameTo(app, 'com.google.Chrome.chrome-wah-new', 'New web app')
+    assert.equal(app.maximizeMode, 3)
+})
+
+test('placed maximized by KWin: renamed to an app saved floating, it is restored as that app', () => {
+    const rt = buildRuntime(savedLayouts({
+        [CHROME]: [{ c: 'Google Chrome', x: 40, y: 40, w: 945, h: 693, o: null }],
+        [WHATSAPP]: [{ c: 'WhatsApp', x: 300, y: 200, w: 900, h: 700, o: null }]
+    }), {}, null, PLACES_MAXIMIZED)
+    const app = makeWindow({ cls: CHROME, caption: 'Google Chrome', x: 0, y: 0, width: 1920, height: 1080 })
+    app.maximizeMode = 3
+    rt.trackWindow(app)
+    renameTo(app, WHATSAPP, 'WhatsApp')
+    assert.equal(app.maximizeMode, 0)
+    assert.deepEqual(frameOf(app), [300, 200, 900, 700])
 })

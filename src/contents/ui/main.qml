@@ -412,6 +412,7 @@ Item {
             id: id, w: w, cls: cls, resourceClass: resourceClass, desktopKey: '', activityKey: '', groupKey: '', label: cls,
             assigned: !!adopted, userPlaced: false, provisional: null, openedAt: adopted ? 0 : Date.now(),
             opened: adopted ? null : { x: Math.round(w.x), y: Math.round(w.y), w: Math.round(w.width), h: Math.round(w.height) }, restoredFrom: null, placedFrom: null, dialog: null, framed: null, unmaximizedUntil: 0,
+            openedMaximized: w.maximizeMode === 3, unmaximizedPlaced: false,
             openedKey: named, openingCaption: caption, learnedAs: null, learnings: 0, prediction: predicted ? { from: named, until: Date.now() + Engine.PREDICTION_MS } : null,
             home: null, tile: null, free: null, pendingTile: null, opening: true, held: null,
             maxTile: null, draggedMaxTile: null, swapping: false, requestedMode: Number(w.maximizeMode) || 0, floatingTarget: null,
@@ -466,19 +467,48 @@ Item {
         }
     }
 
-    // The first KWin window rule that places or sizes this window, or null. The rules file is
-    // read afresh, never created or written: StandardPaths finds it only if it exists.
+    // What `read` makes of one of KWin's configuration files, or null without one. Read afresh,
+    // never created or written: StandardPaths finds a file only if it exists.
+    /**
+     * @template T
+     * @param {string} name
+     * @param {(value: (key: string) => RuleValue) => T | null} read
+     * @returns {T | null}
+     */
+    function readConfigFile(name, read) {
+        var url = String(StandardPaths.locate(StandardPaths.GenericConfigLocation, name) || '')
+        if (!url) return null
+        var file = Qt.createQmlObject('import QtCore; Settings { location: ' + JSON.stringify(url) + ' }', root)
+        try {
+            return read(function (key) { return file.value(key, undefined) })
+        } finally {
+            file.destroy()
+        }
+    }
+
+    // Whether KWin maximizes every new window (System Settings, Window Behavior: the window
+    // placement Maximized). Scripts in QML can't read KWin's options.
+    /**
+     * @returns {boolean}
+     */
+    function placesMaximized() {
+        try {
+            return readConfigFile('kwinrc', function (value) { return value('Windows/Placement') === 'Maximizing' }) === true
+        } catch (e) {
+            logOnce('placement', "reading KWin's window placement failed: " + e)
+            return false
+        }
+    }
+
+    // The first KWin window rule that places or sizes this window, or null.
     /**
      * @param {KWindow} w
      * @returns {Rule | null}
      */
     function geometryRuleOf(w) {
         try {
-            var url = String(StandardPaths.locate(StandardPaths.GenericConfigLocation, 'kwinrulesrc') || '')
-            if (!url) return null
-            var file = Qt.createQmlObject('import QtCore; Settings { location: ' + JSON.stringify(url) + ' }', root)
-            try {
-                var rules = Engine.parseRules(function (key) { return file.value(key, undefined) })
+            return readConfigFile('kwinrulesrc', function (value) {
+                var rules = Engine.parseRules(value)
                 rules.forEach(function (r) {
                     if (r.unreadable) logOnce('rule:' + r.id + '/' + r.unreadable, 'cannot read the regular expression of KWin window rule ' +
                         (r.description || r.id) + ' (' + r.unreadable + '): matching its plain text instead')
@@ -489,9 +519,7 @@ Item {
                     resourceName: String(w.resourceName || ''),
                     caption: String(w.captionNormal !== undefined ? w.captionNormal : (w.caption || ''))
                 })
-            } finally {
-                file.destroy()
-            }
+            })
         } catch (e) {
             logOnce('rules', 'reading KWin window rules failed: ' + e)
             return null
@@ -698,7 +726,14 @@ Item {
             dropRetries(entry.id)
             var before = from.before
             // The app opened it maximized, or KWin tiled it: the restore didn't touch it.
-            if (before.maximized || before.tile) return
+            if (before.maximized || before.tile) {
+                // Unless KWin had maximized it and the restore didn't keep that (unmaximizePlaced).
+                if (before.maximized && entry.unmaximizedPlaced) {
+                    w.setMaximize(true, true)
+                    entry.openedMaximized = true
+                }
+                return
+            }
             // Maximized from the tile the old app's save put it in: not back into it on the
             // un-maximize below.
             dropMaxTile(entry)
@@ -1849,6 +1884,7 @@ Item {
             if (!behind) return applyMaximized(entry, save, until)
             behind.maximize = save.maximized
         }
+        if (!save.maximized) unmaximizePlaced(entry)
         if (!canPlace(w)) return false
         var tiling = behind || (restoreTiles && save.tile && w.resizeable ? planTile(entry, save, false) : null)
         var free = behind ? floating : tiling && save.free ? targetFor(w, save.free) : null
@@ -1885,6 +1921,20 @@ Item {
             startTile(entry, tiling, until)
         }
         return moved
+    }
+
+    // A window that opened maximized is left so (canPlace): its app asked for it. Not when KWin's
+    // placement did it, to every window: then one saved floating or tiled is un-maximized, to be
+    // restored as with any other placement. Not once it was un-maximized or maximized since.
+    /**
+     * @param {Entry} entry
+     */
+    function unmaximizePlaced(entry) {
+        if (!entry.openedMaximized || !placesMaximized()) return
+        // The frame stays maximized until the app follows: canPlace must not wait for it.
+        entry.unmaximizedUntil = Date.now() + Engine.RETRY_MAX_AGE_MS
+        entry.unmaximizedPlaced = true
+        entry.w.setMaximize(false, false)
     }
 
     // A window closed maximized comes back maximized by KWin, with its normal geometry as the one
@@ -2346,6 +2396,7 @@ Item {
         var entry = tracked[id]
         if (!entry) return
         entry.requestedMode = mode
+        entry.openedMaximized = false
         if (entry.swapping || !restoreMaximizedTile) return
         var w = entry.w
         if (mode !== 0) {

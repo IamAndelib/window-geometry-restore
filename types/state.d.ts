@@ -264,6 +264,10 @@ interface Entry {
     desktopKey: string
     /** The activity it is on, '*' for all, several or the only one (main.qml activityKeyOf). */
     activityKey: string
+    /** It opened maximized, and no maximize or un-maximize was asked for since. */
+    openedMaximized: boolean
+    /** KWin's placement had maximized it, and its restore undid that (main.qml unmaximizePlaced). */
+    unmaximizedPlaced: boolean
     groupKey: string
     label: string
     /** Its restore is decided: done, declined, or not for it. */

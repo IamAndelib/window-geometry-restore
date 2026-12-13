@@ -301,6 +301,12 @@ on, and how to test a change before it reaches anyone's desktop.
   once shown): a restored window moves but keeps its size, a maximized one is maximized at its
   old size. So `assignSave` leaves a restore due meanwhile until the window is shown
   (`holdRestore`). A window a rule opens hidden isn't suspended yet and takes its size.
+- **Window placement setting** (6.8.4, `Placement::place`, `kwinrc [Windows] Placement`): applied
+  as a window maps, before `windowAdded`. `Maximizing` comes as the window's initial maximize
+  mode (`XdgToplevelWindow::initialMaximizeMode`), so to a script it looks like an app that asked
+  to be maximized. QML scripts don't get KWin's `options`, so `placesMaximized` reads the file,
+  and `unmaximizePlaced` undoes it for a window saved floating or tiled. Dialogs are maximized by
+  it too.
 - **Placement** (6.8.3): KWin maximizes a window on its `moveResizeOutput()`, the output under
   the centre of the geometry last written (`XdgToplevelWindow::maximize`, `Window`), so a restore
   keeps that centre on the save's monitor (`targetFor`). `minSize`/`maxSize` are the client's

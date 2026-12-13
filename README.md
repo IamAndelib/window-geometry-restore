@@ -54,7 +54,7 @@ When upgrading, log out and back in afterwards — KWin keeps running the old ve
   - **Window rules win.** A window that a KWin window rule places, sizes or maximizes (Apply initially, Force, Force temporarily, Remember) is left to KWin. Rules you add or remove apply to the next window, no reload needed.
   - **Maximized windows come back maximized,** and dragging them out (or the maximize button) gives back the size they had before. That also works for apps that reopen maximized, or at their maximized size, by themselves: KWin gets the normal size from the script.
   - **Monitors.** While a monitor is unplugged, KWin moves its windows to another one and back when it returns. The script keeps their place on their own monitor in the meantime. If the remembered monitor is missing when an app opens, its windows land on the screen under your cursor and move to their monitor if it shows up within a few seconds, for example a monitor that wakes late after login.
-  - **Windows already placed** stay as they are: windows that open maximized, tiled or fullscreen, and windows already open when the script starts. Restores are fitted to the window's own monitor (one that got smaller since, a panel moved to the top), so nothing lands off-screen or on the wrong monitor.
+  - **Windows already placed** stay as they are: windows their app opens maximized, tiled or fullscreen, and windows already open when the script starts. Restores are fitted to the window's own monitor (one that got smaller since, a panel moved to the top), so nothing lands off-screen or on the wrong monitor.
   - **Back to the tile after a maximize.** A window you maximized from a tile (a quick tile or a custom Meta+T tile) goes back into that tile when you restore it. KWin itself drops the tile at a maximize and restores floating ([KDE bug 494229](https://bugs.kde.org/show_bug.cgi?id=494229)); the script works around that.
     - **Any restore:** a title-bar double-click, the maximize button, a shortcut or the app's own button, with no frame at its old floating size on the way.
     - **Dragging:** dragging it out of the tile afterwards gives back its floating size, and so does dragging it down off the top while it is maximized. Dropped back on the top edge, it is maximized anew, by the drag, and restores floating.
@@ -89,6 +89,16 @@ Six settings (⚙ next to the script in KWin Scripts):
 | Remember windows separately on each virtual desktop | off | On: each desktop keeps its own layout of an app's windows (a desktop without one borrows the latest) |
 | Remember windows separately on each activity | on | Off: an app's windows come back as you last left them on any activity. Only matters with two or more activities |
 | Verbose debug logging | off | Per-window detail for troubleshooting |
+
+### Recommended: KDE's default window placement
+
+*System Settings → Window Management → Window Behavior → Movement & Placement* has a *Window placement* setting: where KWin opens a window. Keep its default, **Centered**. KWin places each window first and the script then moves it, so the setting only decides for windows with nothing remembered: an app's first launch, an extra window of a running app, and a window that waits a few seconds to be matched. *Minimal Overlapping*, *Random*, *In Top-Left Corner* and *Under mouse* work just as well with the script.
+
+**Maximized** works, with limits, so we suggest choosing another one if you use this script. KWin then opens every window maximized, and the script has to undo that:
+
+- A window remembered at its own size, or in a tile, opens maximized for a moment before it goes to its place. An app with several remembered windows can show them maximized for a few seconds.
+- An app that asks to open maximized also goes to its remembered place: the script can't tell the two apart. With any other placement it stays maximized.
+- A window closed maximized over a tile reopens maximized, but restoring it gives its floating size, not the tile.
 
 ## Troubleshooting
 
