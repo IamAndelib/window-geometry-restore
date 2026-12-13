@@ -2,7 +2,7 @@
 
 Notable changes to Window Geometry Restore. Each release's GitHub notes are published from its section here.
 
-## [1.5.1] - 2026-12-13
+## [1.5.1] - 2026-12-14
 
 **Changes**
 - **KDE activities.** An app open on one activity no longer stops its windows on another from being restored or saved.

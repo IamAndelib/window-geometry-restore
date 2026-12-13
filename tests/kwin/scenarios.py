@@ -538,6 +538,28 @@ def s_opens_hidden_restored_at_once():
         check(rect(w) == (100, 100, 900, 600), "restored while hidden: %s" % (rect(w),))
 
 
+def s_opens_minimized_quick_tiled_once_back():
+    """Closed in a quick tile, opened minimized (a window rule): KWin tiles the active window only,
+    so it goes into the tile once it is brought back, however late."""
+    with sandbox(outputs=1) as sb:
+        a = sb.open_app("org.example.alpha", "Alpha")
+        tile_left_at(sb, "Alpha", 0.5)
+        before = sb.window("Alpha")
+        a.close()
+        sb.change_rules([{"Description": "minimized at first", "wmclass": "org.example.alpha", "wmclassmatch": "1",
+                          "minimize": "true", "minimizerule": "3"}])
+        sb.open_app("org.example.alpha", "Alpha", size=(640, 400))
+        sb.settle(12)
+        state = "return [win('Alpha').minimized, !!win('Alpha').tile]"
+        check(sb.probe(state)["result"] == [True, False], "precondition: minimized, not tiled yet")
+        sb.probe("win('Alpha').minimized = false; return 1")
+        sb.settle(0.3)
+        sb.activate("Alpha")
+        sb.settle(0.8)
+        w = sb.window("Alpha")
+        check(w["tile"] and w["tile"]["quick"] and near(rect(w), rect(before)), "in its tile: %s, was %s" % (w, rect(before)))
+
+
 ON_1, ON_2 = (100, 100, 900, 600), (900, 350, 800, 500)
 
 
@@ -2132,6 +2154,7 @@ SCENARIOS = [
     s_restored_while_hidden,
     s_restored_while_hidden_maximized_or_tiled,
     s_opens_hidden_restored_at_once,
+    s_opens_minimized_quick_tiled_once_back,
     s_activity_open_beside_other_activity,
     s_activity_close_is_saved,
     s_activity_sent_away,

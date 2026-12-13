@@ -2092,7 +2092,8 @@ Item {
         if (!tiling.tile) {
             cancelPendingTile(entry)
             // One to be maximized waits only briefly, at its floating geometry (MAXIMIZE_TILE_WAIT_MS).
-            var wait = tiling.maximize ? Math.min(until, Date.now() + Engine.MAXIMIZE_TILE_WAIT_MS) : until
+            // Another that opens minimized gets its time once it is shown (restoreShown).
+            var wait = tiling.maximize ? Math.min(until, Date.now() + Engine.MAXIMIZE_TILE_WAIT_MS) : isShownNow(entry.w) ? until : Infinity
             /** @type {PendingTile} */
             var pending = { index: tiling.quick, rel: tiling.rel, output: tiling.output, free: tiling.free || null, maximize: tiling.maximize || 0, until: wait, handler: null }
             pending.handler = connectSignal(entry.w, 'activeChanged', function () { quickTileWhenActive(entry.id) })

@@ -6652,6 +6652,23 @@ test('a window minimized while it waits for focus to go into its quick tile gets
     }
 })
 
+test('a window that opens minimized gets its time for focus and its quick tile once brought back', () => {
+    for (const [late, tiled] of [[0, true], [Engine.RESTORE_TIMEOUT_MS + 1, false]]) {
+        const rt = buildRuntime()
+        saveTiled(rt, 'doc', makeQuickRoot(outputs[0]).tiles[0])
+        const w = makeWindow({ cls: 'doc', caption: 'Doc', x: 40, y: 40, width: 960, height: 1080 })
+        w.minimized = true
+        rt.trackWindow(w)
+        rt.flushLater()
+        advanceClock(rt, 60000)
+        w._minimize(false)
+        rt.flushLater()
+        advanceClock(rt, late)
+        w._activate()
+        assert.equal(w.tile, tiled ? quickRootOf(outputs[0]).tiles[0] : null, late + ' ms after it is back')
+    }
+})
+
 test('a window hidden after its time for focus ran out does not get it back', () => {
     const rt = buildRuntime()
     saveTiled(rt, 'doc', makeQuickRoot(outputs[0]).tiles[0])

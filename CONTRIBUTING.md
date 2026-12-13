@@ -301,7 +301,8 @@ on, and how to test a change before it reaches anyone's desktop.
   or minimized. A size written then is lost (Dolphin, Kate and Konsole keep their old one, also
   once shown): a restored window moves but keeps its size, a maximized one is maximized at its
   old size. So `assignSave` leaves a restore due meanwhile until the window is shown
-  (`Entry.held`, `restoreShown`). A window a rule opens hidden isn't suspended yet and takes its size.
+  (`Entry.held`, `restoreShown`). A window a rule opens hidden isn't suspended yet and takes its size;
+  its quick tile, which needs focus, waits until it is shown (`startTile`).
 - **Window placement setting** (6.8.4, `Placement::place`, `kwinrc [Windows] Placement`): applied
   as a window maps, before `windowAdded`. `Maximizing` comes as the window's initial maximize
   mode (`XdgToplevelWindow::initialMaximizeMode`), so to a script it looks like an app that asked
