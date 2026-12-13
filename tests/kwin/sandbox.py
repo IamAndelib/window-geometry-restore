@@ -16,7 +16,9 @@ user's real session or config. Inside it:
 - KWin can be restarted in the same HOME (a logout and login), and the
   script's saved data is read from that HOME;
 - on request, an app logs every size it takes (resizes()), runs through
-  Xwayland (xwayland=True, x11=True), or KWin animates (animations=True).
+  Xwayland (xwayland=True, x11=True), or KWin animates (animations=True);
+- with activities=N, KDE's activity service runs with N activities. Without, KWin has none,
+  as on a desktop where the service hasn't started.
 
 Run inside the dev container only: python3 -I tests/kwin/scenarios.py
 """
@@ -169,7 +171,7 @@ class App:
 class Sandbox:
     def __init__(self, outputs=2, width=1920, height=1080, script_config=None,
                  windows_config=None, desktops=1, desktop_ids=None, rules=None, keep=False,
-                 xwayland=False, animations=False):
+                 xwayland=False, animations=False, activities=0):
         self.outputs = outputs
         self.width = width
         self.height = height
@@ -183,6 +185,9 @@ class Sandbox:
         # Xwayland for apps opened with x11=True; KWin's animations as on a desktop.
         self.xwayland = xwayland
         self.animations = animations
+        self.activity_count = activities
+        # Their ids, in the order they were made.
+        self.activities = []
         self.kwin = None
         self.bus = None
         # Xwayland's listening and init sockets, made once and kept across KWin restarts.
@@ -291,6 +296,7 @@ class Sandbox:
                                    "--xwayland-initfd", str(init.fileno()),
                                    "--xwayland-init-display", init_display]
         self._start_kwin()
+        self._start_activities()
 
     def _start_kwin(self):
         log = open(self.log_path, "ab")
@@ -308,6 +314,39 @@ class Sandbox:
                   10, "the script to load")
         self.pointer = Pointer(self.root / "run" / "wayland-wgr", self.root / "proto")
         self.settle(0.3)
+
+    def activity_service(self, method, *args):
+        return self.qdbus("org.kde.ActivityManager", "/ActivityManager/Activities",
+                          "org.kde.ActivityManager.Activities." + method, *args)
+
+    def _start_activities(self):
+        """D-Bus starts the service at the first call; it makes the first activity itself. After a
+        restart of KWin it has the same ones."""
+        if not self.activity_count:
+            return
+        for _ in range(self.activity_count - max(1, len(self.activities))):
+            self.activity_service("AddActivity", "Activity")
+        self.activity_service("ListActivities")
+        self.wait(lambda: len(self._kwin_activities()) == self.activity_count, 10, "KWin to list the activities")
+        if not self.activities:
+            first = self.probe("return workspace.currentActivity")["result"]
+            self.activities = [first] + [a for a in self._kwin_activities() if a != first]
+        self.settle(0.3)
+
+    def _kwin_activities(self):
+        listed = self.probe("return workspace.currentActivity ? workspace.activities.slice() : []")["result"]
+        return [a for a in listed if not a.startswith("00000000-")]
+
+    def go_to_activity(self, number):
+        """Switch to an activity (1 is the first), as the user would."""
+        wanted = self.activities[number - 1]
+        self.probe("workspace.currentActivity = %s; return 1" % json.dumps(wanted))
+        self.wait(lambda: self.probe("return workspace.currentActivity")["result"] == wanted, 5, "activity %d" % number)
+        self.settle(0.4)
+
+    def go_to_desktop(self, number):
+        self.probe("workspace.currentDesktop = workspace.desktops[%d]; return 1" % (number - 1))
+        self.settle(0.4)
 
     def restart_kwin(self, store=None):
         """Log out and back in: KWin quits (the script saves the windows still
@@ -327,6 +366,7 @@ class Sandbox:
             path.write_text("[General]\n" + STORE_KEY + '="' + escaped + '"\n')
         self.settle(0.3)
         self._start_kwin()
+        self._start_activities()
 
     def stop(self):
         if self.pointer:
@@ -435,6 +475,7 @@ class Sandbox:
                     maximized: x.maximizeMode !== undefined ? x.maximizeMode : null,
                     tile: t ? {abs: g(t.absoluteGeometry), rel: g(t.relativeGeometry),
                                quick: t.layoutDirection === undefined} : null,
+                    activities: x.activities.slice(),
                     desktops: x.onAllDesktops ? ['*'] : x.desktops.map(function (d) { return d.x11DesktopNumber; })};
         """ % json.dumps(title))["result"]
 

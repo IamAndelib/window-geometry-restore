@@ -280,6 +280,12 @@ on, and how to test a change before it reaches anyone's desktop.
   frame taller than `clientGeometry` has a title bar. An app drawing its own (GTK, Chrome) has
   none from KWin; Breeze can hide it on maximized windows. QGIS 3.28's splash and Kdenlive 26.08's
   welcome screen have none (frame = client), their main windows one.
+- **Hidden windows** (6.8.4, `WindowItem::updateVisibility`, `Window::setSuspended`): KWin
+  suspends an app once its window is hidden: on another desktop or activity than the one shown,
+  or minimized. A size written then is lost (Dolphin, Kate and Konsole keep their old one, also
+  once shown): a restored window moves but keeps its size, a maximized one is maximized at its
+  old size. So `assignSave` leaves a restore due meanwhile until the window is shown
+  (`holdRestore`). A window a rule opens hidden isn't suspended yet and takes its size.
 - **Placement** (6.8.3): KWin maximizes a window on its `moveResizeOutput()`, the output under
   the centre of the geometry last written (`XdgToplevelWindow::maximize`, `Window`), so a restore
   keeps that centre on the save's monitor (`targetFor`). `minSize`/`maxSize` are the client's

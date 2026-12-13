@@ -55,6 +55,7 @@ Item {
     //   isAway), or the saved one after a provisional placement; null once the user moves it.
     // - `tile`: the last tile seen; `free`: the last floating geometry (both save-shaped).
     // - `pendingTile`: a quick tile waiting for the window to become active.
+    // - `held`: the save to restore once the window is shown (holdRestore).
     property var tracked: ({})
     // Geometry writes that have not stuck yet (Retry).
     property var retries: []
@@ -385,10 +386,10 @@ Item {
             assigned: !!adopted, userPlaced: false, provisional: null, openedAt: adopted ? 0 : Date.now(),
             opened: adopted ? null : { x: Math.round(w.x), y: Math.round(w.y), w: Math.round(w.width), h: Math.round(w.height) }, restoredFrom: null, placedFrom: null, dialog: null, framed: null, unmaximizedUntil: 0,
             openedKey: named, openingCaption: caption, learnedAs: null, learnings: 0, prediction: predicted ? { from: named, until: Date.now() + Engine.PREDICTION_MS } : null,
-            home: null, tile: null, free: null, pendingTile: null,
+            home: null, tile: null, free: null, pendingTile: null, opening: true, held: null,
             maxTile: null, draggedMaxTile: null, swapping: false, requestedMode: Number(w.maximizeMode) || 0, floatingTarget: null,
             captionHandler: null, moveHandler: null, geometryHandler: null, tileHandler: null,
-            desktopsHandler: null, outputHandler: null, desktopFileHandler: null,
+            desktopsHandler: null, outputHandler: null, desktopFileHandler: null, minimizedHandler: null,
             maximizeHandler: null, maximizedHandler: null, moveFinishedHandler: null
         }
         tracked[id] = entry
@@ -407,6 +408,7 @@ Item {
         dbg('tracking window for ' + entry.label + (predicted ? ', opened as ' + named + ' titled "' + caption + '", as it does before KWin names it' : ''))
         if (predicted) ensureTick()
         if (!adopted) placeNewWindow(entry, group)
+        entry.opening = false
         // Without a restore under way, the app is running here from this window on.
         if (!group.session) group.settled = true
     }
@@ -479,6 +481,7 @@ Item {
         var label = entry.label
         // Sent elsewhere by the user: not as the script left it (Engine.keepsPlacement).
         entry.opened = null
+        dropHeld(entry)
         // Waiting to be tiled and maximized: maximized, as it would have been without the tile.
         dropPendingTile(entry)
         // Maximized from a tile on the desktop it left (onMaxTileLeft), checked once it has its new key.
@@ -518,6 +521,7 @@ Item {
         delete tracked[entry.id]
         unwatchCaption(entry)
         cancelPendingTile(entry)
+        dropHeld(entry)
         disconnectSignal(entry.w, 'interactiveMoveResizeStarted', entry.moveHandler)
         disconnectSignal(entry.w, 'frameGeometryChanged', entry.geometryHandler)
         disconnectSignal(entry.w, 'tileChanged', entry.tileHandler)
@@ -571,7 +575,9 @@ Item {
         // Waiting to be tiled and maximized, and the restore stays: maximized, as it would have been.
         if (!(fresh && from)) dropPendingTile(entry)
         var waiting = leaveGroup(entry)
-        if (fresh && from) undoRestore(entry, from)
+        // Waiting to be shown: the old app's restore hasn't touched it.
+        if (fresh && from && !entry.held) undoRestore(entry, from)
+        dropHeld(entry)
         entry.cls = cls
         entry.resourceClass = resourceClass
         entry.restoredFrom = null
@@ -876,6 +882,13 @@ Item {
     function snapshotWindow(entry) {
         var w = entry.w
         try {
+            // Never shown since its restore was due (holdRestore): where KWin opened it isn't the
+            // user's layout, the save it waited for is.
+            if (entry.held) {
+                return Engine.makeSave(Object.assign({}, entry.held, {
+                    caption: Engine.openingTitle(w.caption), closedAt: nextCloseTime(), closedOn: entry.desktopKey
+                }))
+            }
             if (w.fullScreen || !(w.width >= 1) || !(w.height >= 1)) return null
             // Away only with a home (see isAway).
             var home = isAway(entry) ? entry.home : null
@@ -1330,6 +1343,7 @@ Item {
         if (entry.userPlaced) return
         entry.userPlaced = true
         entry.provisional = null
+        dropHeld(entry)
         entry.home = null
         cancelPendingTile(entry)
         var session = live[entry.groupKey].session
@@ -1481,6 +1495,11 @@ Item {
         }
         unwatchCaption(entry)
         removeFromArray(session.pending, entry.id)
+        if (!entry.opening && !isShownNow(w)) {
+            holdRestore(entry, session.saves[match.index])
+            log(entry.label + ': the window is hidden, restoring it once it is shown')
+            return
+        }
         var moved = false
         try {
             moved = applySave(entry, session.saves[match.index], Date.now() + Engine.RESTORE_TIMEOUT_MS)
@@ -1515,6 +1534,66 @@ Item {
         for (var j = 0; j < session.pending.length; j++) unwatchCaption(tracked[session.pending[j]])
         closeSession(group)
         dbg(group.label + ': restore session ended')
+    }
+
+    // ---- restores waiting for a hidden window -----------------------------------------------
+
+    // Whether the user could see the window: on the desktop its monitor shows, on the current
+    // activity, not minimized.
+    /**
+     * @param {KWindow} w
+     * @returns {boolean}
+     */
+    function isShownNow(w) {
+        var activities = w.activities || []
+        if (w.minimized) return false
+        if (activities.length && Workspace.currentActivity && activities.indexOf(Workspace.currentActivity) === -1) return false
+        return !!w.onAllDesktops || !w.desktops.length || w.desktops.indexOf(currentDesktopOn(w.output)) !== -1
+    }
+
+    // KWin suspends an app whose window was shown and is hidden now: a size written then is lost,
+    // also once the window is shown, and a maximized or tiled window keeps its old size. So a
+    // restore due meanwhile (the deadline, a late title) waits until the window is shown. Not one
+    // due as the window opens, even if hidden (a window rule): the app isn't suspended yet.
+    /**
+     * @param {Entry} entry
+     * @param {Save} save
+     */
+    function holdRestore(entry, save) {
+        dropHeld(entry)
+        entry.held = save
+        entry.minimizedHandler = connectSignal(entry.w, 'minimizedChanged', onShownChanged)
+    }
+
+    /**
+     * @param {Entry} entry
+     */
+    function dropHeld(entry) {
+        if (!entry.held) return
+        entry.held = null
+        disconnectSignal(entry.w, 'minimizedChanged', entry.minimizedHandler)
+        entry.minimizedHandler = null
+    }
+
+    // Another desktop or activity is shown, or a window waiting was minimized or brought back. From
+    // a later event: KWin is still switching here.
+    function onShownChanged() {
+        Qt.callLater(restoreShown)
+    }
+
+    function restoreShown() {
+        for (var id in tracked) {
+            var entry = tracked[id]
+            var save = entry.held
+            if (!save || !isShownNow(entry.w)) continue
+            dropHeld(entry)
+            try {
+                applySave(entry, save, Date.now() + Engine.RESTORE_TIMEOUT_MS)
+                log(entry.label + ': restored window to saved state, now that it is shown')
+            } catch (e) {
+                log(entry.label + ': placing the window failed: ' + e)
+            }
+        }
     }
 
     // ---- placement -------------------------------------------------------------------------
@@ -2911,6 +2990,14 @@ Item {
 
         function onScreensChanged() {
             root.reapplyProvisional()
+        }
+
+        function onCurrentDesktopChanged() {
+            root.onShownChanged()
+        }
+
+        function onCurrentActivityChanged() {
+            root.onShownChanged()
         }
     }
 

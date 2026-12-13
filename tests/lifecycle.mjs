@@ -48,6 +48,7 @@ const REQUIRED_FUNCTIONS = [
     'resolveOutput', 'monitorOf', 'sameMonitor', 'hasWindowOn', 'currentDesktopOn', 'workArea', 'outputUnderCursor', 'isOnScreen',
     'startSessionFor', 'startSession', 'extendSession', 'closeSession', 'joinSession', 'watchCaption', 'unwatchCaption',
     'onUserMoveResize', 'dialogSizeOf', 'framedOf', 'matchFor', 'tryAssign', 'assignSave', 'endSession',
+    'isShownNow', 'holdRestore', 'dropHeld', 'onShownChanged', 'restoreShown',
     'canPlace', 'fitLength', 'targetFor', 'rectEquals', 'dropRetries', 'setGeometry', 'notePlacement', 'moveOntoOutput', 'applySave', 'applyMaximized', 'reapplyProvisional',
     'percentText', 'rootTileFor', 'isTileAt', 'findCustomTile', 'quickRootFor', 'planTile', 'startTile', 'quickTileWhenActive',
     'restoreQuickSplit', 'cancelPendingTile', 'dropPendingTile', 'maximizeAfterTile',
@@ -218,6 +219,20 @@ const fakeWorkspace = {
         return { x: out.x, y: out.y, width: out.width, height: out.height }
     },
     activeWindow: null,
+    // One activity, as on most desktops. Windows carry its id (Window.activities; none is all).
+    activities: ['act-1'],
+    currentActivity: 'act-1',
+    // Set by buildRuntime: what Workspace.currentDesktopChanged and currentActivityChanged call.
+    shownChanged: null,
+    // The user switches to another desktop (a number), or to another activity.
+    _showDesktop(number) {
+        this.currentDesktop = this.desktops[number - 1]
+        this.shownChanged()
+    },
+    _showActivity(id) {
+        this.currentActivity = id
+        this.shownChanged()
+    },
     // Per screen: the custom (Meta+T) layout, and the quick-tile root KWin keeps internally.
     _customRoots: new Map(),
     _quickRoots: new Map(),
@@ -267,6 +282,8 @@ function makeWindow(fields) {
         maximizeMode: 0,
         maximizable: true,
         tile: null,
+        activities: fields.activity === 'all' ? [] : [fields.activity || fakeWorkspace.currentActivity],
+        minimized: false,
         move: false,
         resize: false,
         moveable: true,
@@ -315,12 +332,17 @@ function makeWindow(fields) {
         get activeChanged() { return this._signal('activeChanged') },
         get desktopsChanged() { return this._signal('desktopsChanged') },
         get outputChanged() { return this._signal('outputChanged') },
+        get minimizedChanged() { return this._signal('minimizedChanged') },
         get desktopFileNameChanged() { return this._signal('desktopFileNameChanged') },
         // KWin moves the frame first, then reports the new monitor.
         _moveToOutput(output, rect) {
             this._output = output
             this._setFrame(rect)
             this._emit('outputChanged')
+        },
+        _minimize(minimized) {
+            this.minimized = minimized
+            this._emit('minimizedChanged')
         },
         // The user sends the window to another desktop (a number), or to all desktops ('all').
         _moveToDesktop(desktop) {
@@ -535,6 +557,9 @@ function makeWindow(fields) {
 function buildRuntime(initialBlob = '{}', config = {}, rules = null) {
     fakeKWin.config = config
     fakeWorkspace.activeWindow = null
+    fakeWorkspace.currentDesktop = fakeWorkspace.desktops[0]
+    fakeWorkspace.activities = ['act-1']
+    fakeWorkspace.currentActivity = 'act-1'
     fakeWorkspace._customRoots = new Map()
     fakeWorkspace._quickRoots = new Map()
     const rulesFiles = []
@@ -638,6 +663,7 @@ function buildRuntime(initialBlob = '{}', config = {}, rules = null) {
     }
 
     fakeWorkspace.removed = runtime.handleRemoved
+    fakeWorkspace.shownChanged = () => runtime.onShownChanged && runtime.onShownChanged()
     runtime.startup()
     return runtime
 }
@@ -6354,4 +6380,206 @@ test('unload: a window whose save fails is still disconnected (KWin keeps an unl
     }
     assert.equal(left._connected('absoluteGeometryChanged'), 0)
     assert.deepEqual(Object.keys(rt.trackedRef()), [])
+})
+
+// ---- restored while hidden -------------------------------------------------------------------
+// KWin suspends an app once its window is hidden (another desktop or activity, minimized): the
+// app never takes a size written then, not even once shown. A restore due then waits.
+
+// `One` (as `prepare` left it) and `Two` saved together, then `One` reopened at another size: its
+// title alone doesn't decide, so it waits for the deadline. `dueWhile` hides it before that.
+function dueWhile(rt, hide, prepare = () => {}) {
+    const one = makeWindow({ cls: 'app', caption: 'One', x: 10, y: 10, width: 800, height: 600 })
+    const two = makeWindow({ cls: 'app', caption: 'Two', x: 900, y: 10, width: 700, height: 500 })
+    rt.trackWindow(one)
+    rt.trackWindow(two)
+    prepare(one)
+    closeAll(one, two)
+    const w = makeWindow({ cls: 'app', caption: 'One', x: 300, y: 300, width: 640, height: 480 })
+    rt.trackWindow(w)
+    assert.equal(w._geometryWrites, 0, 'precondition: waiting for the app\'s other window')
+    hide(w)
+    advanceClock(rt, Engine.RESTORE_TIMEOUT_MS + 1)
+    rt.tick()
+    return w
+}
+const otherDesktop = () => fakeWorkspace._showDesktop(2)
+
+test('a restore due while the window is on a hidden desktop waits until it is shown', () => {
+    const rt = buildRuntime()
+    const w = dueWhile(rt, otherDesktop)
+    assert.equal(w._geometryWrites, 0, 'hidden: left alone')
+    fakeWorkspace._showDesktop(3)
+    rt.flushLater()
+    assert.equal(w._geometryWrites, 0, 'still hidden')
+    advanceClock(rt, 60000)
+    fakeWorkspace._showDesktop(1)
+    rt.flushLater()
+    assert.deepEqual(frameOf(w), [10, 10, 800, 600])
+})
+
+test('a restore due while the window is on a hidden activity waits until it is shown', () => {
+    const rt = buildRuntime()
+    fakeWorkspace.activities = ['act-1', 'act-2']
+    const w = dueWhile(rt, () => fakeWorkspace._showActivity('act-2'))
+    assert.equal(w._geometryWrites, 0)
+    fakeWorkspace._showActivity('act-1')
+    rt.flushLater()
+    assert.deepEqual(frameOf(w), [10, 10, 800, 600])
+})
+
+test('a restore due while the window is minimized waits until it is shown', () => {
+    const rt = buildRuntime()
+    const w = dueWhile(rt, (one) => one._minimize(true))
+    assert.equal(w._geometryWrites, 0)
+    w._minimize(false)
+    rt.flushLater()
+    assert.deepEqual(frameOf(w), [10, 10, 800, 600])
+    assert.equal(w._connected('minimizedChanged'), 0, 'stops listening')
+})
+
+test('a window on all desktops and activities is never hidden by switching', () => {
+    const rt = buildRuntime()
+    const one = makeWindow({ cls: 'app', caption: 'One', x: 10, y: 10, width: 800, height: 600, desktop: 'all', activity: 'all' })
+    const two = makeWindow({ cls: 'app', caption: 'Two', x: 900, y: 10, width: 700, height: 500, desktop: 'all', activity: 'all' })
+    rt.trackWindow(one)
+    rt.trackWindow(two)
+    closeAll(one, two)
+    const w = makeWindow({ cls: 'app', caption: 'One', x: 300, y: 300, width: 640, height: 480, desktop: 'all', activity: 'all' })
+    rt.trackWindow(w)
+    fakeWorkspace._showActivity('act-2')
+    fakeWorkspace._showDesktop(2)
+    advanceClock(rt, Engine.RESTORE_TIMEOUT_MS + 1)
+    rt.tick()
+    assert.deepEqual(frameOf(w), [10, 10, 800, 600])
+})
+
+test('a window that opens hidden (a window rule) is restored at once', () => {
+    const rt = buildRuntime()
+    const a = makeWindow({ cls: 'app', caption: 'One', x: 10, y: 10, width: 800, height: 600, desktop: 2 })
+    rt.trackWindow(a)
+    a.emitClosed()
+    const w = makeWindow({ cls: 'app', caption: 'One', x: 300, y: 300, width: 640, height: 480, desktop: 2 })
+    rt.trackWindow(w)
+    assert.equal(fakeWorkspace.currentDesktop.x11DesktopNumber, 1, 'precondition: hidden')
+    assert.deepEqual(frameOf(w), [10, 10, 800, 600])
+})
+
+test('restored once shown: a maximized window', () => {
+    const rt = buildRuntime()
+    const w = dueWhile(rt, otherDesktop, (one) => one.setMaximize(true, true))
+    assert.equal(w.maximizeMode, 0)
+    fakeWorkspace._showDesktop(1)
+    rt.flushLater()
+    assert.equal(w.maximizeMode, 3)
+    const area = fakeWorkspace.clientArea(3, w)
+    assert.deepEqual(frameOf(w), [area.x, area.y, area.width, area.height])
+    assert.deepEqual(w._maxRestore, { x: 10, y: 10, width: 800, height: 600 })
+})
+
+test('restored once shown: a custom-tiled window', () => {
+    const rt = buildRuntime()
+    const layout = makeCustomRoot(outputs[0])
+    fakeWorkspace._customRoots.set(outputs[0], layout)
+    const w = dueWhile(rt, otherDesktop, (one) => one._tileTo(layout.tiles[1].tiles[0]))
+    assert.equal(w.tile, null)
+    fakeWorkspace._showDesktop(1)
+    rt.flushLater()
+    assert.equal(w.tile, layout.tiles[1].tiles[0])
+})
+
+test('restored once shown: a quick-tiled window, however late it is shown', () => {
+    const rt = buildRuntime()
+    const w = dueWhile(rt, otherDesktop, (one) => one._tileTo(quickRootOf(outputs[0]).tiles[0]))
+    advanceClock(rt, 25000)
+    rt.tick()
+    w._activate() // KWin activates it as it shows the desktop, before scripts hear of the switch
+    fakeWorkspace._showDesktop(1)
+    rt.flushLater()
+    assert.equal(w.tile, quickRootOf(outputs[0]).tiles[0])
+})
+
+test('a window the user drags as it is shown again is not restored', () => {
+    const rt = buildRuntime()
+    const w = dueWhile(rt, otherDesktop)
+    fakeWorkspace._showDesktop(1)
+    w.emitMoveResizeStarted()
+    w._setFrame({ x: 50, y: 60, width: 640, height: 480 })
+    rt.flushLater()
+    rt.tick()
+    assert.equal(w._geometryWrites, 0)
+    assert.deepEqual(frameOf(w), [50, 60, 640, 480])
+})
+
+test('hidden again before the event loop turned: still waiting, restored the next time', () => {
+    const rt = buildRuntime()
+    const w = dueWhile(rt, otherDesktop)
+    fakeWorkspace._showDesktop(1)
+    fakeWorkspace._showDesktop(2)
+    rt.flushLater()
+    assert.equal(w._geometryWrites, 0)
+    fakeWorkspace._showDesktop(1)
+    rt.flushLater()
+    assert.deepEqual(frameOf(w), [10, 10, 800, 600])
+})
+
+test('a window closed, or still open at a logout, while its restore waits keeps the layout it waited for', () => {
+    for (const end of [(rt, w) => w.emitClosed(), (rt) => rt.shutdown()]) {
+        const rt = buildRuntime()
+        const w = dueWhile(rt, otherDesktop, (one) => one.setMaximize(true, true))
+        end(rt, w)
+        const saves = savedApp(rt, 'app').w
+        assert.deepEqual(saves.map((s) => [s.c, s.x, s.y, s.w, s.h, s.max]), [['One', 10, 10, 800, 600, 3]])
+        assert.equal(w._connected('minimizedChanged'), 0)
+    }
+})
+
+test('a window sent to another desktop while its restore waits is not restored, and saved where it is', () => {
+    const rt = buildRuntime()
+    const w = dueWhile(rt, otherDesktop)
+    w._moveToDesktop(2)
+    fakeWorkspace._showDesktop(1)
+    fakeWorkspace._showDesktop(2)
+    rt.flushLater()
+    assert.equal(w._geometryWrites, 0)
+    w.emitClosed()
+    assert.deepEqual(savedApp(rt, 'app').d['desk-uuid-2'].w.map((s) => [s.x, s.y, s.w]), [[300, 300, 640]])
+})
+
+test('a window renamed to another app while its restore waits does not get the old app\'s layout', () => {
+    const rt = buildRuntime()
+    const w = dueWhile(rt, otherDesktop)
+    w.desktopFileName = 'other.app'
+    w._emit('desktopFileNameChanged')
+    fakeWorkspace._showDesktop(1)
+    rt.flushLater()
+    assert.equal(w._geometryWrites, 0)
+})
+
+test('a late title matching a hidden window: waits too, and a rename to another app then writes nothing', () => {
+    const rt = buildRuntime()
+    const one = makeWindow({ cls: 'app', caption: 'One', x: 10, y: 10, width: 800, height: 600 })
+    const two = makeWindow({ cls: 'app', caption: 'Two', x: 900, y: 10, width: 700, height: 500 })
+    rt.trackWindow(one)
+    rt.trackWindow(two)
+    closeAll(one, two)
+    const w = makeWindow({ cls: 'app', caption: 'Loading', x: 300, y: 300, width: 800, height: 600 })
+    rt.trackWindow(w)
+    otherDesktop()
+    w.caption = 'One'
+    w._emit('captionChanged')
+    rt.flushLater()
+    assert.ok(rt.getLogs().some((l) => l.includes('the window is hidden')), 'precondition: matched by its title while hidden')
+    assert.equal(w._geometryWrites, 0)
+    w.desktopFileName = 'other.app'
+    w._emit('desktopFileNameChanged')
+    rt.flushLater()
+    assert.equal(w._geometryWrites, 0, 'nothing to undo: the old app\'s restore never touched it')
+})
+
+test('the timer stops while a restore waits for its window to be shown', () => {
+    const rt = buildRuntime()
+    dueWhile(rt, otherDesktop)
+    rt.tick()
+    assert.equal(rt.tickRef().running, false)
 })

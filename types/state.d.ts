@@ -287,6 +287,10 @@ interface Entry {
     tile: TileRef | null
     free: Geometry | null
     pendingTile: PendingTile | null
+    /** While it is tracked for the first time, in KWin's windowAdded: KWin hasn't suspended the app. */
+    opening: boolean
+    /** Assigned to the window while it was hidden: restored once it is shown (holdRestore). */
+    held: Save | null
     /** The tile it was maximized from, while maximized (main.qml onMaximizeAboutToChange). */
     maxTile: MaxTile | null
     /** The tile it was maximized from, set aside while the user's drag or resize took it out of
@@ -308,6 +312,7 @@ interface Entry {
     desktopsHandler: KHandler | null
     outputHandler: KHandler | null
     desktopFileHandler: KHandler | null
+    minimizedHandler: KHandler | null
     maximizeHandler: KHandler | null
     maximizedHandler: KHandler | null
     moveFinishedHandler: KHandler | null

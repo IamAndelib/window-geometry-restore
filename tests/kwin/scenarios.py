@@ -465,6 +465,79 @@ def s_quick_tile_on_monitor_2():
         check(w["tile"] and w["tile"]["quick"] and abs(w["tile"]["rel"]["w"] - 0.65) < 0.01, "left tile at 65%%: %s" % w["tile"])
 
 
+def due_while_hidden(sb, prepare, hide, show):
+    """Alpha (as `prepare` leaves it) and Beta are saved together. Alpha reopens alone at another
+    size, so it waits 10 s for Beta; `hide` hides it meanwhile, `show` brings it back after. Returns
+    Alpha as it was saved and as it is once shown."""
+    app = "org.example.hidden"
+    a = sb.open_app(app, "Alpha")
+    sb.set_geometry("Alpha", 100, 100, 900, 600)
+    prepare()
+    sb.settle(0.5)
+    before = sb.window("Alpha")
+    b = sb.open_app(app, "Beta")
+    sb.set_geometry("Beta", 900, 300, 700, 500)
+    a.proc.terminate()
+    b.proc.terminate()
+    sb.wait(lambda: sb.saved() and len(sb.saved()["apps"][app]["w"]) == 2, 5, "both saved")
+    sb.script_log()
+    sb.open_app(app, "Alpha", size=(640, 400))
+    check(not logged(sb.script_log(), "restored window"), "precondition: waiting for the other window")
+    hide()
+    sb.settle(12)
+    show()
+    sb.settle(1.5)
+    return before, sb.window("Alpha")
+
+
+def s_restored_while_hidden():
+    """A restore due while the window is on another desktop or activity than the one shown, or
+    minimized: KWin has suspended the app, which would never take its size (measured with Dolphin,
+    Kate and Konsole). It gets its place and size once shown."""
+    ways = {
+        "desktop": ({"desktops": 2}, lambda sb: sb.go_to_desktop(2), lambda sb: sb.go_to_desktop(1)),
+        "desktop, animated": ({"desktops": 2, "animations": True}, lambda sb: sb.go_to_desktop(2), lambda sb: sb.go_to_desktop(1)),
+        "activity": ({"activities": 2}, lambda sb: sb.go_to_activity(2), lambda sb: sb.go_to_activity(1)),
+        "minimized": ({}, lambda sb: sb.probe("win('Alpha').minimized = true; return 1"), lambda sb: sb.probe("win('Alpha').minimized = false; return 1")),
+    }
+    for way, (config, hide, show) in ways.items():
+        with sandbox(outputs=1, **config) as sb:
+            before, after = due_while_hidden(sb, lambda: None, lambda: hide(sb), lambda: show(sb))
+            check(rect(after) == rect(before) == (100, 100, 900, 600), "%s: %s" % (way, rect(after)))
+
+
+def s_restored_while_hidden_maximized_or_tiled():
+    """As above, for a maximized window (it came back maximized at its old size), one in a custom
+    tile and one in a quick tile (it lost the tile)."""
+    ways = {
+        "maximized": lambda sb: sb.probe("win('Alpha').setMaximize(true, true); return 1"),
+        "custom tile": lambda sb: sb.probe("var w = win('Alpha'); workspace.rootTile(w.output, workspace.currentDesktop).tiles[1].manage(w); return 1"),
+        "quick tile": lambda sb: tile_left_at(sb, "Alpha", 0.65),
+    }
+    for config, other, back in (({"desktops": 2}, lambda sb: sb.go_to_desktop(2), lambda sb: sb.go_to_desktop(1)),
+                                ({"activities": 2}, lambda sb: sb.go_to_activity(2), lambda sb: sb.go_to_activity(1))):
+        for way, prepare in ways.items():
+            with sandbox(outputs=1, **config) as sb:
+                before, after = due_while_hidden(sb, lambda: prepare(sb), lambda: other(sb), lambda: back(sb))
+                for key in ("maximized", "tile"):
+                    check(after[key] == before[key], "%s, %s: %s %s, was %s" % (way, config, key, after[key], before[key]))
+                check(near(rect(after), rect(before)), "%s, %s: %s, was %s" % (way, config, rect(after), rect(before)))
+
+
+def s_opens_hidden_restored_at_once():
+    """A window rule opens the window on a desktop that isn't shown: restored as it opens."""
+    with sandbox(outputs=1, desktops=2, desktop_ids=["11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222"]) as sb:
+        a = sb.open_app("org.example.alpha", "Alpha")
+        sb.set_geometry("Alpha", 100, 100, 900, 600)
+        a.close()
+        sb.change_rules([{"Description": "to desktop 2", "wmclass": "org.example.alpha", "wmclassmatch": "1",
+                          "desktops": "22222222-2222-2222-2222-222222222222", "desktopsrule": "2"}])
+        sb.open_app("org.example.alpha", "Alpha", size=(640, 400))
+        w = sb.window("Alpha")
+        check(w["desktops"] == [2], "precondition: on desktop 2, %s" % w["desktops"])
+        check(rect(w) == (100, 100, 900, 600), "restored while hidden: %s" % (rect(w),))
+
+
 def s_tiled_sent_to_other_monitor():
     """Quick-tiled left on monitor 1, sent to monitor 2 with KWin's "Window to next screen":
     reopened, it is tiled left on monitor 2, and a drag out gives back its pre-tile size."""
@@ -1805,6 +1878,9 @@ SCENARIOS = [
     s_custom_tile_roundtrip,
     s_shared_quick_tile_keeps_its_size,
     s_quick_tile_on_monitor_2,
+    s_restored_while_hidden,
+    s_restored_while_hidden_maximized_or_tiled,
+    s_opens_hidden_restored_at_once,
     s_tiled_sent_to_other_monitor,
     s_quick_tiled_window_on_unplugged_monitor,
     s_tiled_then_maximized,
