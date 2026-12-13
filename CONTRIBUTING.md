@@ -47,9 +47,13 @@ on, and how to test a change before it reaches anyone's desktop.
     per app that every desktop shares (not `*`, which stays the all-desktops windows' own layout
     for switching back). Switched to shared, each app's latest layout (`App.saves`) becomes its
     shared one at load (`Engine.shareLatest`).
+    With *Remember windows separately on each activity* on (the default), a group on one of
+    several activities adds its activity (`Engine.activityLayoutKey`: `shared@<23 characters of
+    its id>`, since 1.5.0 and older drop keys over 64). The plain key is then the layout of
+    windows on all activities, and `shareLatest` leaves it alone.
   - Groups sharing a layout close one after another at a logout: `finalizeMonitor` keeps, with a
-    monitor's new part, the saves other desktops and activities closed there in the same burst (`burstBefore`,
-    `Save.closedOn`).
+    monitor's new part, the saves other desktops and activities closed there in the same burst
+    (`burstBefore`, `Save.closedOn`).
   - A group with no layout under its key restores from the app's latest layout, read only
     (`Engine.latestLayout`, `startSession`); its first close gives the key its own.
   - The app is its *app key* (`Engine.appKeyFor`): the window's desktop file name, or its
@@ -289,7 +293,8 @@ on, and how to test a change before it reaches anyone's desktop.
   all activities. So with one activity both kinds of windows exist (`activityKeyOf` treats them
   alike). When the service stops, the list falls back to the null id without a signal, and windows
   keep their ids. Removing an activity puts its windows on all. Tiles and the quick-tile split
-  belong to a monitor and desktop, never to an activity.
+  belong to a monitor and desktop, never to an activity. KWin shows the desktop last shown on an
+  activity when switching to it (`Activities::m_lastVirtualDesktop`).
 - **Hidden windows** (6.8.4, `WindowItem::updateVisibility`, `Window::setSuspended`): KWin
   suspends an app once its window is hidden: on another desktop or activity than the one shown,
   or minimized. A size written then is lost (Dolphin, Kate and Konsole keep their old one, also

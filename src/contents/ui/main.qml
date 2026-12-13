@@ -33,6 +33,8 @@ Item {
     property bool restoreMaximizedTile: true
     // Layouts kept per virtual desktop (setting), or one per app that all desktops share.
     property bool perDesktop: false
+    // Layouts kept per activity (setting), or the same ones on every activity.
+    property bool perActivity: true
     property var excluded: Engine.parseList('')
     // Problems already logged once (see logOnce): { key: true }
     property var reported: ({})
@@ -149,6 +151,7 @@ Item {
         restoreTiles = KWin.readConfig('restoreTiles', true)
         restoreMaximizedTile = KWin.readConfig('restoreMaximizedTile', true)
         perDesktop = KWin.readConfig('perDesktop', false)
+        perActivity = KWin.readConfig('perActivity', true)
         // The exclusion list's config key is still the one of earlier versions.
         excluded = Engine.parseList(KWin.readConfig('blacklist', defaultExcluded))
         dbg('excluded apps: ' + (excluded.exact.length + excluded.patterns.length))
@@ -167,14 +170,14 @@ Item {
             lastWritten = raw
         }
         store = result.state
-        if (!perDesktop) Engine.shareLatest(store, Engine.SHARED_KEY)
+        if (!perDesktop) Engine.shareLatest(store, Engine.SHARED_KEY, perActivity)
         followSavedCloses()
         var removed = Engine.pruneExpired(store, Date.now())
         var count = 0
         for (var cls in store.apps) {
-            // Only the layouts restored from: desktops' own ones stay for switching back.
+            // Only the layouts restored from: desktops' and activities' own ones stay for switching back.
             for (var key in store.apps[cls].desktops) {
-                if (perDesktop || key === Engine.SHARED_KEY) count += store.apps[cls].desktops[key].saves.length
+                if (Engine.isKeyInUse(key, perDesktop, perActivity)) count += store.apps[cls].desktops[key].saves.length
             }
         }
         log('loaded ' + count + ' saved window(s) for ' + Object.keys(store.apps).length + ' app(s)' +
@@ -274,14 +277,16 @@ Item {
     }
 
     // Where a group's layout is kept: its desktop key, or, with desktops not remembered
-    // separately, the key all desktops share. Runtime groups stay per desktop and activity either way,
+    // separately, the key all desktops share; and, with activities remembered separately, the
+    // activity's part (Engine.activityLayoutKey). Runtime groups stay per desktop and activity either way,
     // so a window on another than the app's running windows is still a first window there.
     /**
      * @param {string} desktopKey
+     * @param {string} activityKey
      * @returns {string}
      */
-    function layoutKeyOf(desktopKey) {
-        return perDesktop ? desktopKey : Engine.SHARED_KEY
+    function layoutKeyOf(desktopKey, activityKey) {
+        return Engine.activityLayoutKey(perDesktop ? desktopKey : Engine.SHARED_KEY, perActivity ? activityKey : '*')
     }
 
     // Puts a tracked window in the group of its app on its current desktop and activity.
@@ -299,7 +304,7 @@ Item {
             (entry.activityKey === '*' ? '' : ', activity ' + entry.activityKey.slice(0, 8)) + ')'
         if (!live[entry.groupKey]) {
             live[entry.groupKey] = {
-                key: entry.groupKey, cls: entry.cls, placeKey: placeKeyOf(entry), layoutKey: layoutKeyOf(entry.desktopKey), label: entry.label,
+                key: entry.groupKey, cls: entry.cls, placeKey: placeKeyOf(entry), layoutKey: layoutKeyOf(entry.desktopKey, entry.activityKey), label: entry.label,
                 legacyCls: entry.resourceClass !== entry.cls ? entry.resourceClass : null,
                 open: [], buffer: [], session: null, settled: false, borrowed: null
             }
@@ -445,7 +450,7 @@ Item {
     function placeNewWindow(entry, group) {
         // Nothing saved that this window could be restored from: no need to read the rules.
         if (!group.session && !Engine.hasLayouts(store.apps[group.cls]) &&
-                !(group.legacyCls && Engine.layoutFor(store, group.legacyCls, group.layoutKey))) return
+                !(group.legacyCls && Engine.legacyLayoutFor(store, group.legacyCls, group.layoutKey))) return
         var rule = geometryRuleOf(entry.w)
         if (group.session && group.session.monitor && !sameMonitor(group.session.monitor, monitorOf(entry))) {
             dbg(entry.label + ': a restore for another monitor is under way, leaving this window')
@@ -1316,7 +1321,7 @@ Item {
         var borrowed = !saved && Engine.latestLayout(store, group.cls)
         if (borrowed) saved = group.borrowed = borrowed
         var legacy = !saved && !!group.legacyCls && !Engine.hasLayouts(store.apps[group.cls])
-        if (legacy && group.legacyCls) saved = Engine.layoutFor(store, group.legacyCls, group.layoutKey)
+        if (legacy && group.legacyCls) saved = Engine.legacyLayoutFor(store, group.legacyCls, group.layoutKey)
         if (!saved) return false
         var saves = saved.saves
         if (monitor) {

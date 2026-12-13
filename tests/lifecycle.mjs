@@ -639,6 +639,7 @@ function buildRuntime(initialBlob = '{}', config = {}, rules = null) {
         var restoreTiles = true;
         var restoreMaximizedTile = true;
         var perDesktop = false;
+        var perActivity = true;
         var storeKey = 'windowgeometryrestore_windows';
         var defaultExcluded = '';
         var excluded = Engine.parseList('');
@@ -5664,6 +5665,18 @@ function reopenedWaiting(rt) {
     return { w, entry: rt.trackedRef()[w.internalId], left: quickRootOf(outputs[0]).tiles[0] }
 }
 
+test('reopened maximized over a quick tile, its desktop hidden and shown before its deadline: maximized all the same', () => {
+    const rt = buildRuntime()
+    const { w } = reopenedWaiting(rt)
+    fakeWorkspace._showDesktop(2)
+    rt.flushLater()
+    fakeWorkspace._showDesktop(1)
+    rt.flushLater()
+    advanceClock(rt, Engine.MAXIMIZE_TILE_WAIT_MS + Engine.TICK_MS)
+    rt.tick()
+    assert.equal(w.maximizeMode, 3)
+})
+
 test('reopened maximized over a quick tile, never activated in time: maximized as before, at the deadline', () => {
     const rt = buildRuntime()
     const { w, entry, left } = reopenedWaiting(rt)
@@ -6646,8 +6659,8 @@ test('a window KWin activates as it shows its desktop goes into its quick tile, 
 // monitors are the same on every activity, so a window sent to another keeps its place.
 
 // Two activities, `act-1` shown. Set after buildRuntime, which starts with one.
-function withActivities() {
-    const rt = buildRuntime()
+function withActivities(blob = '{}', config = {}) {
+    const rt = buildRuntime(blob, { perDesktop: false, ...config })
     fakeWorkspace.activities = ['act-1', 'act-2']
     return rt
 }
@@ -6680,7 +6693,7 @@ test('a close on one activity is saved while the app is open on another', () => 
 })
 
 test('a logout saves the app\'s windows on every activity', () => {
-    const rt = withActivities()
+    const rt = withActivities('{}', { perActivity: false }) // one layout for both
     opened(rt, at(10, { caption: 'One' }))
     opened(rt, at(300, { caption: 'Two', activity: 'act-2' }))
     opened(rt, at(400, { caption: 'Everywhere', activity: 'all' }))
@@ -6857,4 +6870,122 @@ test('activity changes are let go of with the window', () => {
     assert.equal(w._connected('activitiesChanged'), 1)
     w.emitClosed()
     assert.equal(w._connected('activitiesChanged'), 0)
+})
+
+// ---- layouts kept per activity (perActivity, on by default) ------------------------------------
+const UUIDS = ['3f2504e0-4f89-41d3-9a0c-0305e82c3301', '9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d']
+const twoActivities = (blob, config) => {
+    const rt = withActivities(blob, config)
+    fakeWorkspace.activities = UUIDS
+    fakeWorkspace._showActivity(UUIDS[0])
+    return rt
+}
+const keysOf = (rt, cls = 'app') => Object.keys(savedApp(rt, cls).d).sort()
+const FAR = { x: 900, y: 350, width: 700, height: 500 }
+
+test('per activity: closed on one, later on the other, each reopens in its own place', () => {
+    const rt = twoActivities()
+    const one = opened(rt, at(10, { activity: UUIDS[0] }))
+    const two = opened(rt, at(10, { ...FAR, activity: UUIDS[1] }))
+    two._setFrame(FAR)
+    two.emitClosed()
+    advanceClock(rt, 60000)
+    one.emitClosed()
+    assert.deepEqual(frameOf(opened(rt, at(300, { activity: UUIDS[1] }))), [900, 350, 700, 500])
+    assert.deepEqual(frameOf(opened(rt, at(300, { activity: UUIDS[0] }))), [10, 10, 800, 600])
+})
+
+test('per activity: alike windows saved at a logout each come back in their own place, whichever opens first', () => {
+    let rt = twoActivities()
+    opened(rt, at(10, { activity: UUIDS[0] }))
+    opened(rt, at(700, { activity: UUIDS[1] }))
+    rt.shutdown()
+    rt = twoActivities(rt.blobRef())
+    assert.equal(opened(rt, at(300, { activity: UUIDS[1] })).x, 700)
+    assert.equal(opened(rt, at(300, { activity: UUIDS[0] })).x, 10)
+})
+
+test('per activity: an activity without a layout borrows the latest, and its close leaves the shared one alone', () => {
+    const saves = [{ c: 'Doc', x: 100, y: 50, w: 900, h: 700, o: null }]
+    const rt = twoActivities(JSON.stringify({ version: 2, apps: { app: { t: 1000000000, w: saves, d: { shared: { t: 1000000000, w: saves } } } } }))
+    const w = opened(rt, at(300, { activity: UUIDS[1] }))
+    assert.deepEqual(frameOf(w), [100, 50, 900, 700])
+    advanceClock(rt, 60000)
+    w._setFrame(FAR)
+    w.emitClosed()
+    const d = savedApp(rt, 'app').d
+    assert.deepEqual(Object.keys(d).filter((k) => k.includes('@')), ['shared@' + UUIDS[1].slice(0, 23)])
+    assert.equal(d.shared.w[0].x, 100)
+})
+
+test('per activity: an app 1.4.0 kept under its class still restores once from that', () => {
+    for (const perDesktop of [false, true]) {
+        const saves = [{ c: 'WhatsApp', x: 100, y: 50, w: 900, h: 700, o: null }]
+        const rt = twoActivities(JSON.stringify({ version: 2, apps: { [CHROME]: { t: 1000000000, w: saves, d: { 'desk-uuid-1': { t: 1000000000, w: saves } } } } }), { perDesktop })
+        const w = makeWindow(at(300, { cls: CHROME, caption: 'WhatsApp', activity: UUIDS[1] }))
+        w.desktopFileName = WHATSAPP
+        rt.trackWindow(w)
+        assert.deepEqual(frameOf(w), [100, 50, 900, 700])
+    }
+})
+
+test('per activity: the shared layout is still the all-activities windows\' own after a login', () => {
+    let rt = twoActivities()
+    const all = opened(rt, at(10, { activity: 'all' }))
+    all.emitClosed()
+    advanceClock(rt, 60000)
+    opened(rt, at(700, { activity: UUIDS[1] })).emitClosed()
+    rt = twoActivities(rt.blobRef())
+    assert.equal(opened(rt, at(300, { activity: 'all' })).x, 10)
+})
+
+test('per activity off: an app comes back as it was last left, on any activity', () => {
+    const rt = twoActivities('{}', { perActivity: false })
+    opened(rt, at(10, { activity: UUIDS[0] })).emitClosed()
+    advanceClock(rt, 60000)
+    const two = opened(rt, at(300, { activity: UUIDS[1] }))
+    assert.equal(two.x, 10)
+    two._setFrame(FAR)
+    two.emitClosed()
+    assert.deepEqual(keysOf(rt), ['shared'])
+    assert.equal(opened(rt, at(300, { activity: UUIDS[0] })).x, 900)
+})
+
+test('per activity switched off: the latest layout, from any activity, is the shared one', () => {
+    let rt = twoActivities()
+    opened(rt, at(10, { activity: 'all' })).emitClosed()
+    advanceClock(rt, 60000)
+    const two = opened(rt, at(10, { activity: UUIDS[1] }))
+    two._setFrame(FAR)
+    two.emitClosed()
+    rt = twoActivities(rt.blobRef(), { perActivity: false })
+    assert.equal(opened(rt, at(300, { activity: UUIDS[0] })).x, 900)
+})
+
+test('one activity: the saved keys are the ones of earlier versions', () => {
+    for (const [perDesktop, key] of [[false, 'shared'], [true, 'desk-uuid-1']]) {
+        const rt = buildRuntime('{}', { perDesktop })
+        opened(rt, at(10)).emitClosed()
+        assert.deepEqual(keysOf(rt), [key])
+    }
+})
+
+test('per desktop and per activity: a layout for each, kept across a login', () => {
+    let rt = twoActivities('{}', { perDesktop: true })
+    const places = [[1, 0, 10], [1, 1, 110], [2, 0, 210], [2, 1, 310]]
+    for (const [desktop, n, x] of places) opened(rt, at(x, { desktop, activity: UUIDS[n] }))
+    rt.shutdown()
+    assert.equal(keysOf(rt).length, 4)
+    rt = twoActivities(rt.blobRef(), { perDesktop: true })
+    assert.ok(rt.getLogs().some((l) => l.includes('loaded 4 saved window(s)')))
+    for (const [desktop, n, x] of places.reverse()) assert.equal(opened(rt, at(500, { desktop, activity: UUIDS[n] })).x, x)
+})
+
+test('the windows loaded are counted per activity too', () => {
+    let rt = twoActivities()
+    opened(rt, at(10, { activity: UUIDS[0] }))
+    opened(rt, at(700, { activity: UUIDS[1] }))
+    rt.shutdown()
+    rt = twoActivities(rt.blobRef())
+    assert.ok(rt.getLogs().some((l) => l.includes('loaded 2 saved window(s)')), rt.getLogs()[0])
 })

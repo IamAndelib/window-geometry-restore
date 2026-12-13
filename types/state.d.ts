@@ -61,7 +61,8 @@ interface App {
     /** The latest layout from any desktop, for versions without desktops. */
     saves: Save[]
     /** By desktop id, '*' for windows on all or several desktops, or Engine.SHARED_KEY for the
-     *  layout all desktops share. Without a prototype. */
+     *  layout all desktops share; each also per activity (Engine.activityLayoutKey). Without a
+     *  prototype. */
     desktops: Record<string, Layout>
     opens?: Opening[]
 }

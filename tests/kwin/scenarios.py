@@ -599,12 +599,19 @@ def s_activity_sent_away():
 
 def s_activity_logout():
     """A logout with an app's windows on two activities of one desktop: both are saved, and come
-    back at the next login."""
+    back at the next login. With one layout for both activities, and one each."""
+    for per_activity in ("false", "true"):
+        activity_logout(per_activity)
+
+
+def activity_logout(per_activity):
     app = "org.example.alpha"
-    with sandbox(outputs=1, activities=2) as sb:
+    with sandbox(outputs=1, activities=2, script_config={"perActivity": per_activity}) as sb:
         on_both_activities(sb, app)
         sb.restart_kwin()
-        check(sorted(x["c"] for x in sb.saved()["apps"][app]["w"]) == ["One", "Two"], "both saved: %s" % sb.saved()["apps"][app])
+        saved = sb.saved()["apps"][app]["d"]
+        check(sorted({x["c"] for layout in saved.values() for x in layout["w"]}) == ["One", "Two"], "both saved: %s" % saved)
+        check(len(saved) == (2 if per_activity == "true" else 1), "layouts: %s" % list(saved))
         for number, title, place in ((1, "One", ON_1), (2, "Two", ON_2)):
             sb.go_to_activity(number)
             sb.open_app(app, title, size=client_size((0, 0) + place[2:]))
@@ -626,7 +633,8 @@ def s_activity_removed():
         check((rect(sb.window("One")), rect(sb.window("Two"))) == (ON_1, ON_2), "not moved")
         one.proc.terminate()
         two.proc.terminate()
-        sb.wait(lambda: sb.saved() and len(sb.saved()["apps"].get(app, {"w": []})["w"]) == 2, 5, "both saved")
+        titles = lambda: {x["c"] for layout in ((sb.saved() or {"apps": {}})["apps"].get(app) or {"d": {}})["d"].values() for x in layout["w"]}
+        sb.wait(lambda: titles() == {"One", "Two"}, 5, "both saved")
 
 
 def s_activity_tile_after_maximize():
@@ -644,6 +652,72 @@ def s_activity_tile_after_maximize():
         sb.settle(0.8)
         w = sb.window("Alpha")
         check(w["tile"] and near(rect(w), tiled), "back in the tile: %s %s, was %s" % (w["tile"], rect(w), tiled))
+
+
+def s_activities_closed_apart():
+    """Closed on activity 2, a minute later on 1 (which must not replace 2's layout): each comes
+    back in its own place, also when it opens on 2 first."""
+    app = "org.example.alpha"
+    with sandbox(outputs=1, activities=2) as sb:
+        one, two = on_both_activities(sb, app)
+        two.close()
+        sb.settle(2.5)
+        one.close()
+        sb.settle(2)
+        for number, title, place in ((2, "Two", ON_2), (1, "One", ON_1)):
+            sb.go_to_activity(number)
+            sb.open_app(app, title, size=(640, 400))
+            check(rect(sb.window(title)) == place, "%s: %s" % (title, rect(sb.window(title))))
+
+
+def s_activities_alike_after_login():
+    """Windows alike in title and size, one on each activity, after a login: each in its own
+    place, also when the second one's opens first."""
+    app, size = "org.example.alpha", (800, 500)
+    places = {1: (100, 100, 800, 536), 2: (900, 350, 800, 536)}
+    active = "var w = workspace.activeWindow; "
+    with sandbox(outputs=1, activities=2) as sb:
+        def open_on(number):
+            sb.go_to_activity(number)
+            sb.open_app(app, "Same", size=size)
+            found = sb.probe(active + "return {on: w.activities.slice(), geo: g(w.frameGeometry)}")["result"]
+            check(found["on"] == [sb.activities[number - 1]], "precondition: the window opened on activity %d is active" % number)
+            return rect(found)
+        for number, (x, y, w, h) in places.items():
+            open_on(number)
+            sb.probe(active + "w.frameGeometry = {x: %d, y: %d, width: %d, height: %d}; return 1" % (x, y, w, h))
+            sb.settle(0.4)
+        sb.restart_kwin()
+        for number in (2, 1):
+            at = open_on(number)
+            check(at == places[number], "activity %d: %s" % (number, at))
+
+
+def go_to(sb, desktop, activity):
+    """The desktop last: KWin shows the one last shown on an activity when switching to it."""
+    sb.go_to_activity(activity)
+    sb.go_to_desktop(desktop)
+
+
+def s_per_desktop_and_activity_login():
+    """Both settings on, across a login: a layout for each desktop on each activity."""
+    app = "org.example.alpha"
+    places = {(d, a): (100 * d, 100 + 250 * (a - 1), 700 + 50 * d, 436 + 30 * a) for d in (1, 2) for a in (1, 2)}
+    with sandbox(outputs=1, desktops=2, activities=2, script_config=PER_DESKTOP) as sb:
+        for (d, a), place in places.items():
+            go_to(sb, d, a)
+            title = "Doc %d%d" % (d, a)
+            sb.open_app(app, title)
+            sb.set_geometry(title, *place)
+        sb.restart_kwin()
+        check(len(sb.saved()["apps"][app]["d"]) == 4, "a layout each: %s" % list(sb.saved()["apps"][app]["d"]))
+        for (d, a), place in reversed(places.items()):
+            go_to(sb, d, a)
+            title = "Doc %d%d" % (d, a)
+            sb.open_app(app, title, size=client_size(place))
+            w = sb.window(title)
+            check((w["desktops"], w["activities"]) == ([d], [sb.activities[a - 1]]), "precondition: %s opens there, %s" % (title, w))
+            check(rect(sb.window(title)) == place, "%s: %s, was %s" % (title, rect(sb.window(title)), place))
 
 
 def s_tiled_sent_to_other_monitor():
@@ -1995,6 +2069,9 @@ SCENARIOS = [
     s_activity_logout,
     s_activity_removed,
     s_activity_tile_after_maximize,
+    s_activities_closed_apart,
+    s_activities_alike_after_login,
+    s_per_desktop_and_activity_login,
     s_tiled_sent_to_other_monitor,
     s_quick_tiled_window_on_unplugged_monitor,
     s_tiled_then_maximized,
