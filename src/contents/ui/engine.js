@@ -948,6 +948,29 @@ function layoutFor(state, cls, key) {
     return app && isObject(app.desktops) && app.desktops[key] ? app.desktops[key] : null
 }
 
+// What an app restores from under a key without a layout (main.qml startSession), or null, read
+// only. For one desktop on one activity: that desktop's layout used last, from any activity, or
+// the one kept before activities were. Else, or without one: the app's latest.
+/**
+ * @param {State} state
+ * @param {string} cls
+ * @param {string} key
+ * @returns {Layout | null}
+ */
+function layoutToBorrow(state, cls, key) {
+    var app = state.apps[cls]
+    var desktop = key.split(ACTIVITY_MARK)[0]
+    /** @type {Layout | null} */
+    var found = null
+    if (desktop !== SHARED_KEY && app && isObject(app.desktops)) {
+        for (var other in app.desktops) {
+            var layout = app.desktops[other]
+            if (other.split(ACTIVITY_MARK)[0] === desktop && (!found || layout.lastAccess > found.lastAccess)) found = layout
+        }
+    }
+    return found ? { lastAccess: found.lastAccess, saves: found.saves } : latestLayout(state, cls)
+}
+
 // What an app saved under its window class by an earlier version restores from once: the class's
 // layout under the same key, or the one those versions kept, which knew no activities.
 /**

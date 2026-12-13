@@ -48,7 +48,7 @@ const REQUIRED_FUNCTIONS = [
     'resolveOutput', 'monitorOf', 'sameMonitor', 'hasWindowOn', 'currentDesktopOn', 'workArea', 'outputUnderCursor', 'isOnScreen',
     'startSessionFor', 'startSession', 'extendSession', 'closeSession', 'joinSession', 'watchCaption', 'unwatchCaption',
     'onUserMoveResize', 'dialogSizeOf', 'framedOf', 'matchFor', 'tryAssign', 'assignSave', 'endSession',
-    'isShownNow', 'holdRestore', 'dropHeld', 'onShownChanged', 'restoreShown',
+    'isShownNow', 'onShownChanged', 'restoreShown',
     'canPlace', 'fitLength', 'targetFor', 'rectEquals', 'dropRetries', 'setGeometry', 'notePlacement', 'moveOntoOutput', 'applySave', 'unmaximizePlaced', 'applyMaximized', 'reapplyProvisional',
     'percentText', 'rootTileFor', 'isTileAt', 'findCustomTile', 'quickRootFor', 'planTile', 'startTile', 'quickTileWhenActive',
     'restoreQuickSplit', 'cancelPendingTile', 'dropPendingTile', 'maximizeAfterTile',
@@ -6463,7 +6463,8 @@ test('a restore due while the window is minimized waits until it is shown', () =
     w._minimize(false)
     rt.flushLater()
     assert.deepEqual(frameOf(w), [10, 10, 800, 600])
-    assert.equal(w._connected('minimizedChanged'), 0, 'stops listening')
+    w.emitClosed()
+    assert.equal(w._connected('minimizedChanged'), 0)
 })
 
 test('a window on all desktops and activities is never hidden by switching', () => {
@@ -6629,6 +6630,26 @@ test('a window hidden while it waits for focus to go into its quick tile gets it
     }
 })
 
+test('a window minimized while it waits for focus to go into its quick tile gets its time once brought back', () => {
+    for (const [late, tiled] of [[0, true], [Engine.RESTORE_TIMEOUT_MS + 1, false]]) {
+        const rt = buildRuntime()
+        saveTiled(rt, 'doc', makeQuickRoot(outputs[0]).tiles[0])
+        const w = reopen(rt, 'doc')
+        w._minimize(true)
+        rt.flushLater()
+        otherDesktop()
+        rt.flushLater()
+        fakeWorkspace._showDesktop(1)
+        rt.flushLater()
+        advanceClock(rt, 25000)
+        w._minimize(false)
+        rt.flushLater()
+        advanceClock(rt, late)
+        w._activate()
+        assert.equal(w.tile, tiled ? quickRootOf(outputs[0]).tiles[0] : null, late + ' ms after it is back')
+    }
+})
+
 test('a window hidden after its time for focus ran out does not get it back', () => {
     const rt = buildRuntime()
     saveTiled(rt, 'doc', makeQuickRoot(outputs[0]).tiles[0])
@@ -6764,6 +6785,33 @@ test('a window waiting for its quick tile and sent to another activity still get
     w._moveToActivity('act-2')
     w._activate()
     assert.equal(w.tile, quickRootOf(outputs[0]).tiles[0])
+})
+
+test('a window waiting for its quick tile and sent to a hidden activity gets its time once that is shown', () => {
+    const rt = withActivities()
+    saveTiled(rt, 'doc', makeQuickRoot(outputs[0]).tiles[0])
+    const w = reopen(rt, 'doc')
+    advanceClock(rt, 2000)
+    w._moveToActivity('act-2')
+    rt.flushLater()
+    advanceClock(rt, 15000)
+    fakeWorkspace._showActivity('act-2')
+    rt.flushLater()
+    w._activate()
+    assert.equal(w.tile, quickRootOf(outputs[0]).tiles[0])
+})
+
+test('a change of activities that leaves the window where it was leaves its restore alone', () => {
+    const rt = withActivities()
+    const one = opened(rt, at(10, { caption: 'One' }))
+    const two = opened(rt, at(900, { caption: 'Two', width: 700 }))
+    closeAll(one, two)
+    const w = opened(rt, at(300, { caption: 'One', width: 640 }))
+    w._emit('activitiesChanged')
+    fakeWorkspace._setActivities('act-1', 'act-2', 'act-3')
+    advanceClock(rt, Engine.RESTORE_TIMEOUT_MS + 1)
+    rt.tick()
+    assert.deepEqual(frameOf(w), [10, 10, 800, 600])
 })
 
 test('a window waiting to be shown and sent to the activity shown is restored', () => {
@@ -6980,6 +7028,37 @@ test('per desktop and per activity: a layout for each, kept across a login', () 
     rt = twoActivities(rt.blobRef(), { perDesktop: true })
     assert.ok(rt.getLogs().some((l) => l.includes('loaded 4 saved window(s)')))
     for (const [desktop, n, x] of places.reverse()) assert.equal(opened(rt, at(500, { desktop, activity: UUIDS[n] })).x, x)
+})
+
+test('per desktop and per activity, upgraded: each desktop\'s own layout is borrowed, not the latest from another', () => {
+    const layout = (x, t) => ({ t, w: [{ c: 'Doc', x, y: 50, w: 900, h: 700, o: null }] })
+    const blob = JSON.stringify({ version: 2, apps: { app: { ...layout(700, 1000000000),
+        d: { 'desk-uuid-1': layout(100, 999000000), 'desk-uuid-2': layout(700, 1000000000) } } } })
+    for (const [desktop, x] of [[1, 100], [2, 700], [3, 700]]) {
+        const rt = twoActivities(blob, { perDesktop: true })
+        const w = opened(rt, at(300, { desktop, activity: UUIDS[0] }))
+        assert.equal(w.x, x, 'desktop ' + desktop)
+        advanceClock(rt, 60000)
+        w.emitClosed()
+        const d = savedApp(rt, 'app').d
+        assert.equal(d['desk-uuid-1'].w[0].x, 100, 'read only')
+        assert.equal(d['desk-uuid-2'].w[0].x, 700, 'read only')
+    }
+})
+
+test('per desktop and per activity: a new activity borrows the desktop\'s layout used last, from any activity', () => {
+    const rt = twoActivities('{}', { perDesktop: true })
+    fakeWorkspace.activities = [...UUIDS, 'act-3']
+    opened(rt, at(10, { activity: 'all' })).emitClosed()
+    advanceClock(rt, 60000)
+    const two = opened(rt, at(300, { activity: UUIDS[1] })) // borrows the first's place
+    two._setFrame({ x: 700, y: 700, width: 800, height: 600 })
+    two.emitClosed()
+    advanceClock(rt, 60000)
+    const elsewhere = opened(rt, at(10, { desktop: 2, activity: UUIDS[0] }))
+    elsewhere._setFrame(FAR)
+    elsewhere.emitClosed()
+    assert.equal(opened(rt, at(300, { activity: 'act-3' })).x, 700)
 })
 
 test('the windows loaded are counted per activity too', () => {

@@ -57,7 +57,7 @@ Item {
     //   isAway), or the saved one after a provisional placement; null once the user moves it.
     // - `tile`: the last tile seen; `free`: the last floating geometry (both save-shaped).
     // - `pendingTile`: a quick tile waiting for the window to become active.
-    // - `held`: the save to restore once the window is shown (holdRestore).
+    // - `held`: the save to restore once the window is shown (assignSave).
     property var tracked: ({})
     // Geometry writes that have not stuck yet (Retry).
     property var retries: []
@@ -427,6 +427,7 @@ Item {
         entry.geometryHandler = connectSignal(w, 'frameGeometryChanged', function () { noteGeometry(id) })
         entry.tileHandler = connectSignal(w, 'tileChanged', function () { noteTile(id) })
         entry.desktopsHandler = connectSignal(w, 'desktopsChanged', function () { onDesktopsChanged(id) })
+        entry.minimizedHandler = connectSignal(w, 'minimizedChanged', function () { if (entry.held || entry.pendingTile) onShownChanged() })
         entry.activitiesHandler = connectSignal(w, 'activitiesChanged', function () { onActivitiesChanged(id) })
         entry.outputHandler = connectSignal(w, 'outputChanged', function () { onOutputChanged(id) })
         entry.desktopFileHandler = connectSignal(w, 'desktopFileNameChanged', function () { onAppKeyChanged(id) })
@@ -537,7 +538,7 @@ Item {
         var label = entry.label
         // Sent elsewhere by the user: not as the script left it (Engine.keepsPlacement).
         entry.opened = null
-        dropHeld(entry)
+        entry.held = null
         entry.provisional = null
         // Waiting to be tiled and maximized: maximized, as it would have been without the tile.
         dropPendingTile(entry)
@@ -561,7 +562,7 @@ Item {
     function onActivitiesChanged(id) {
         var entry = tracked[id]
         if (!entry) return
-        if (entry.held) onShownChanged()
+        if (entry.held || entry.pendingTile) onShownChanged()
         if (activityKeyOf(entry.w) === entry.activityKey) return
         var label = entry.label
         // Sent elsewhere by the user: not as the script left it (Engine.keepsPlacement).
@@ -606,11 +607,12 @@ Item {
         delete tracked[entry.id]
         unwatchCaption(entry)
         cancelPendingTile(entry)
-        dropHeld(entry)
+        entry.held = null
         disconnectSignal(entry.w, 'interactiveMoveResizeStarted', entry.moveHandler)
         disconnectSignal(entry.w, 'frameGeometryChanged', entry.geometryHandler)
         disconnectSignal(entry.w, 'tileChanged', entry.tileHandler)
         disconnectSignal(entry.w, 'desktopsChanged', entry.desktopsHandler)
+        disconnectSignal(entry.w, 'minimizedChanged', entry.minimizedHandler)
         disconnectSignal(entry.w, 'activitiesChanged', entry.activitiesHandler)
         disconnectSignal(entry.w, 'outputChanged', entry.outputHandler)
         disconnectSignal(entry.w, 'desktopFileNameChanged', entry.desktopFileHandler)
@@ -665,7 +667,7 @@ Item {
         cancelPendingTile(entry)
         // Waiting to be shown: the old app's restore hasn't touched it.
         if (fresh && from && !entry.held) undoRestore(entry, from)
-        dropHeld(entry)
+        entry.held = null
         entry.cls = cls
         entry.resourceClass = resourceClass
         entry.restoredFrom = null
@@ -977,7 +979,7 @@ Item {
     function snapshotWindow(entry) {
         var w = entry.w
         try {
-            // Never shown since its restore was due (holdRestore): where KWin opened it isn't the
+            // Never shown since its restore was due (assignSave): where KWin opened it isn't the
             // user's layout, the save it waited for is.
             if (entry.held) {
                 return Engine.makeSave(Object.assign({}, entry.held, {
@@ -1339,9 +1341,9 @@ Item {
     }
 
     // Only the group's layout is restored (layoutKeyOf): its own desktop's when desktops are
-    // remembered separately, else the one all desktops share. A desktop the app never closed on
-    // borrows its latest layout, from any desktop, read only: its first close there gives the
-    // desktop its own. With `monitor`, only that monitor's part of it.
+    // remembered separately, else the one all desktops share. A desktop or activity the app
+    // never closed on borrows one, read only (Engine.layoutToBorrow): its first close there gives
+    // it its own. With `monitor`, only that monitor's part of it.
     // An app keyed by its desktop file name that has nothing saved under that key yet (saved by
     // a version that keyed by window class) restores once from its class's layout, read only.
     // A web app shared that layout with its browser: only windows whose caption matches take a
@@ -1353,7 +1355,7 @@ Item {
      */
     function startSession(group, monitor) {
         var saved = Engine.layoutFor(store, group.cls, group.layoutKey)
-        var borrowed = !saved && Engine.latestLayout(store, group.cls)
+        var borrowed = !saved && Engine.layoutToBorrow(store, group.cls, group.layoutKey)
         if (borrowed) saved = group.borrowed = borrowed
         var legacy = !saved && !!group.legacyCls && !Engine.hasLayouts(store.apps[group.cls])
         if (legacy && group.legacyCls) saved = Engine.legacyLayoutFor(store, group.legacyCls, group.layoutKey)
@@ -1374,7 +1376,7 @@ Item {
         dbg(group.label + ': restore session started - ' + saves.length + ' saved window(s)' +
             (monitor ? ' for ' + monitor.name + ', where it has no window yet' : '') +
             (legacy ? ' saved under ' + group.legacyCls + ' by an earlier version' : '') +
-            (borrowed ? ' from its latest layout (none saved here yet)' : ''))
+            (borrowed ? ' borrowed from where it was last used (none saved here yet)' : ''))
         ensureTick()
         return true
     }
@@ -1438,7 +1440,7 @@ Item {
         if (entry.userPlaced) return
         entry.userPlaced = true
         entry.provisional = null
-        dropHeld(entry)
+        entry.held = null
         entry.home = null
         cancelPendingTile(entry)
         var session = live[entry.groupKey].session
@@ -1590,8 +1592,13 @@ Item {
         }
         unwatchCaption(entry)
         removeFromArray(session.pending, entry.id)
+        // KWin suspends an app whose window was shown and is hidden now: a size written then is lost,
+        // also once the window is shown, and a maximized or tiled window keeps its old size. So a
+        // restore due meanwhile (the deadline, a late title) waits until the window is shown
+        // (restoreShown). Not one due as the window opens, even if hidden (a window rule): the app
+        // isn't suspended yet.
         if (!entry.opening && !isShownNow(w)) {
-            holdRestore(entry, session.saves[match.index])
+            entry.held = session.saves[match.index]
             log(entry.label + ': the window is hidden, restoring it once it is shown')
             return
         }
@@ -1646,32 +1653,9 @@ Item {
         return !!w.onAllDesktops || !w.desktops.length || w.desktops.indexOf(currentDesktopOn(w.output)) !== -1
     }
 
-    // KWin suspends an app whose window was shown and is hidden now: a size written then is lost,
-    // also once the window is shown, and a maximized or tiled window keeps its old size. So a
-    // restore due meanwhile (the deadline, a late title) waits until the window is shown. Not one
-    // due as the window opens, even if hidden (a window rule): the app isn't suspended yet.
-    /**
-     * @param {Entry} entry
-     * @param {Save} save
-     */
-    function holdRestore(entry, save) {
-        dropHeld(entry)
-        entry.held = save
-        entry.minimizedHandler = connectSignal(entry.w, 'minimizedChanged', onShownChanged)
-    }
-
-    /**
-     * @param {Entry} entry
-     */
-    function dropHeld(entry) {
-        if (!entry.held) return
-        entry.held = null
-        disconnectSignal(entry.w, 'minimizedChanged', entry.minimizedHandler)
-        entry.minimizedHandler = null
-    }
-
-    // Another desktop or activity is shown, or a window waiting was minimized or brought back. From
-    // a later event: KWin is still switching here.
+    // Another desktop or activity is shown, or a window waiting for its restore or its quick tile
+    // was minimized, brought back or sent to another activity. From a later event: KWin is still
+    // switching here.
     function onShownChanged() {
         Qt.callLater(restoreShown)
     }
@@ -1690,7 +1674,7 @@ Item {
                 else if (shown && pending.until === Infinity) pending.until = Date.now() + Engine.RESTORE_TIMEOUT_MS
             }
             if (!save || !shown) continue
-            dropHeld(entry)
+            entry.held = null
             try {
                 applySave(entry, save, Date.now() + Engine.RESTORE_TIMEOUT_MS)
                 log(entry.label + ': restored window to saved state, now that it is shown')

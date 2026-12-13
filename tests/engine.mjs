@@ -847,3 +847,16 @@ test('isKeyInUse: the layouts restored from, per setting', () => {
     assert.deepEqual(used(true, false), [true, true, false, false])
     assert.deepEqual(used(true, true), [true, true, true, true])
 })
+
+test('layoutToBorrow: the desktop\'s layout used last, from any activity; else, and for shared layouts, the latest', () => {
+    const state = engine.newState()
+    const caption = (key) => engine.layoutToBorrow(state, 'a', key)?.saves[0].caption
+    assert.equal(engine.layoutToBorrow(state, 'a', 'shared@' + A2.slice(0, 23)), null, 'nothing saved')
+    engine.recordLayout(state, 'a', engine.activityLayoutKey(engine.SHARED_KEY, A1), [save({ caption: 'Shared' })], 1)
+    engine.recordLayout(state, 'a', D1, [save({ caption: 'Before activities' })], 2)
+    engine.recordLayout(state, 'a', engine.activityLayoutKey(D1, A1), [save({ caption: 'Last on the desktop' })], 3)
+    engine.recordLayout(state, 'a', 'desk-2', [save({ caption: 'Latest' })], 4)
+    assert.equal(caption(engine.activityLayoutKey(D1, A2)), 'Last on the desktop')
+    assert.equal(caption('desk-3'), 'Latest')
+    assert.equal(caption(engine.activityLayoutKey(engine.SHARED_KEY, A2)), 'Latest')
+})

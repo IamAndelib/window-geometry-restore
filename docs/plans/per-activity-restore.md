@@ -14,7 +14,8 @@ The script didn't know KDE activities. Measured on 1.5.0 with KWin 6.8.4 and two
 - Each activity is independent at runtime, as each virtual desktop is (`per-desktop-restore.md`).
 - **A setting, *Remember windows separately on each activity*, on by default.** It changes
   nothing with one activity. An activity without a layout borrows the latest one, as a desktop
-  does. Off, all activities share their layouts, but stay independent at runtime.
+  does; with layouts per desktop too, its desktop's from any activity, or from before the upgrade
+  (`Engine.layoutToBorrow`). Off, all activities share their layouts, but stay independent at runtime.
 - Activities are never restored or changed: a window opens on the current one, as KWin decides.
 - The quick-tile split stays one per desktop, shared by its activities, as in KWin.
 
@@ -57,6 +58,11 @@ once the window is shown.
   due just then still loses its size.
 - Going back from several activities to one, an app opens once from its all-activities layout,
   if it has one, not from that of the activity that is left.
+- A window opened before the activity service runs is on all activities in KWin, so it uses the
+  all-activities layout. Plasma starts the service with the desktop, before autostarted apps
+  (0.9 s before them at a measured login), though nothing guarantees the order.
+- Going back to 1.5.0: it reads the latest layout, which holds the windows of the activity that
+  closed last. The other activities' windows miss one restore.
 
 ## Tests
 - `engine.mjs`: the keys, their length, `shareLatest`, the keys in use per setting.

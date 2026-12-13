@@ -54,8 +54,9 @@ on, and how to test a change before it reaches anyone's desktop.
   - Groups sharing a layout close one after another at a logout: `finalizeMonitor` keeps, with a
     monitor's new part, the saves other desktops and activities closed there in the same burst
     (`burstBefore`, `Save.closedOn`).
-  - A group with no layout under its key restores from the app's latest layout, read only
-    (`Engine.latestLayout`, `startSession`); its first close gives the key its own.
+  - A group with no layout under its key borrows one, read only (`Engine.layoutToBorrow`,
+    `startSession`): with layouts per desktop, the one its desktop used last on any activity,
+    or else the app's latest; its first close gives the key its own.
   - The app is its *app key* (`Engine.appKeyFor`): the window's desktop file name, or its
     class when the two differ only in case. It is read when the window is tracked and again
     whenever KWin changes its desktop file name: a fresh window is then restored as the new app,
@@ -300,7 +301,7 @@ on, and how to test a change before it reaches anyone's desktop.
   or minimized. A size written then is lost (Dolphin, Kate and Konsole keep their old one, also
   once shown): a restored window moves but keeps its size, a maximized one is maximized at its
   old size. So `assignSave` leaves a restore due meanwhile until the window is shown
-  (`holdRestore`). A window a rule opens hidden isn't suspended yet and takes its size.
+  (`Entry.held`, `restoreShown`). A window a rule opens hidden isn't suspended yet and takes its size.
 - **Window placement setting** (6.8.4, `Placement::place`, `kwinrc [Windows] Placement`): applied
   as a window maps, before `windowAdded`. `Maximizing` comes as the window's initial maximize
   mode (`XdgToplevelWindow::initialMaximizeMode`), so to a script it looks like an app that asked

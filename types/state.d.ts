@@ -297,7 +297,7 @@ interface Entry {
     pendingTile: PendingTile | null
     /** While it is tracked for the first time, in KWin's windowAdded: KWin hasn't suspended the app. */
     opening: boolean
-    /** Assigned to the window while it was hidden: restored once it is shown (holdRestore). */
+    /** Assigned to the window while it was hidden: restored once it is shown (assignSave, restoreShown). */
     held: Save | null
     /** The tile it was maximized from, while maximized (main.qml onMaximizeAboutToChange). */
     maxTile: MaxTile | null
