@@ -803,3 +803,60 @@ test('shareLatest: every app\'s latest layout becomes its layout under the share
     assert.equal(engine.layoutFor(state, 'b', engine.SHARED_KEY).saves[0].caption, 'Newer', 'replaces an older shared layout')
     assert.equal(engine.layoutFor(state, 'a', engine.SHARED_KEY).lastAccess, 6)
 })
+
+const A1 = '3f2504e0-4f89-41d3-9a0c-0305e82c3301'
+const A2 = '9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d'
+const D1 = '6ba7b810-9dad-11d1-80b4-00c04fd430c8'
+
+test('activityLayoutKey: a key per activity, the plain one for a window on all of them', () => {
+    assert.equal(engine.activityLayoutKey(engine.SHARED_KEY, '*'), 'shared')
+    assert.equal(engine.activityLayoutKey(D1, '*'), D1)
+    assert.notEqual(engine.activityLayoutKey(D1, A1), engine.activityLayoutKey(D1, A2))
+    assert.notEqual(engine.activityLayoutKey(engine.SHARED_KEY, A1), engine.activityLayoutKey(D1, A1))
+})
+
+test('activityLayoutKey: short enough for every version to keep it, and read back', () => {
+    const key = engine.activityLayoutKey(D1, A1)
+    assert.equal(key.length, 60)
+    const state = engine.newState()
+    engine.recordLayout(state, 'a', key, [save({ caption: 'Kept' })], 5)
+    const back = engine.decodeState(engine.encodeState(state)).state
+    assert.equal(engine.layoutFor(back, 'a', key).saves[0].caption, 'Kept')
+})
+
+test('shareLatest, with layouts kept per activity: an app that has them keeps its shared one', () => {
+    const state = engine.newState()
+    engine.recordLayout(state, 'a', engine.SHARED_KEY, [save({ caption: 'On all activities' })], 1)
+    engine.recordLayout(state, 'a', engine.activityLayoutKey(engine.SHARED_KEY, A1), [save({ caption: 'On one' })], 2)
+    // Per activity only: no shared one, its latest layout is borrowed (main.qml startSession).
+    engine.recordLayout(state, 'b', engine.activityLayoutKey(engine.SHARED_KEY, A1), [save({ caption: 'Only one' })], 3)
+    engine.recordLayout(state, 'c', D1, [save({ caption: 'Per desktop' })], 4)
+    assert.equal(engine.shareLatest(state, engine.SHARED_KEY, true), 1)
+    assert.equal(engine.layoutFor(state, 'a', engine.SHARED_KEY).saves[0].caption, 'On all activities')
+    assert.equal(engine.layoutFor(state, 'b', engine.SHARED_KEY), null)
+    assert.equal(engine.layoutFor(state, 'c', engine.SHARED_KEY).saves[0].caption, 'Per desktop')
+    assert.equal(engine.shareLatest(state, engine.SHARED_KEY, false), 3)
+    assert.equal(engine.layoutFor(state, 'a', engine.SHARED_KEY).saves[0].caption, 'On one', 'not per activity: the latest, as always')
+})
+
+test('isKeyInUse: the layouts restored from, per setting', () => {
+    const keys = [engine.SHARED_KEY, D1, engine.activityLayoutKey(engine.SHARED_KEY, A1), engine.activityLayoutKey(D1, A1)]
+    const used = (perDesktop, perActivity) => keys.map((key) => engine.isKeyInUse(key, perDesktop, perActivity))
+    assert.deepEqual(used(false, false), [true, false, false, false])
+    assert.deepEqual(used(false, true), [true, false, true, false])
+    assert.deepEqual(used(true, false), [true, true, false, false])
+    assert.deepEqual(used(true, true), [true, true, true, true])
+})
+
+test('layoutToBorrow: the desktop\'s layout used last, from any activity; else, and for shared layouts, the latest', () => {
+    const state = engine.newState()
+    const caption = (key) => engine.layoutToBorrow(state, 'a', key)?.saves[0].caption
+    assert.equal(engine.layoutToBorrow(state, 'a', 'shared@' + A2.slice(0, 23)), null, 'nothing saved')
+    engine.recordLayout(state, 'a', engine.activityLayoutKey(engine.SHARED_KEY, A1), [save({ caption: 'Shared' })], 1)
+    engine.recordLayout(state, 'a', D1, [save({ caption: 'Before activities' })], 2)
+    engine.recordLayout(state, 'a', engine.activityLayoutKey(D1, A1), [save({ caption: 'Last on the desktop' })], 3)
+    engine.recordLayout(state, 'a', 'desk-2', [save({ caption: 'Latest' })], 4)
+    assert.equal(caption(engine.activityLayoutKey(D1, A2)), 'Last on the desktop')
+    assert.equal(caption('desk-3'), 'Latest')
+    assert.equal(caption(engine.activityLayoutKey(engine.SHARED_KEY, A2)), 'Latest')
+})

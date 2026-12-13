@@ -36,7 +36,7 @@ interface Save extends Geometry {
     /** Whether KWin drew a title bar on it, seen while not maximized; null if unknown (older
      *  versions, or never seen unmaximized). */
     framed: boolean | null
-    /** The desktop key it closed on (main.qml desktopKeyOf), while the script runs; '' for saves
+    /** The desktop and activity it closed on (main.qml placeKeyOf), while the script runs; '' for saves
      *  read from disk. Not saved. */
     closedOn: string
 }
@@ -61,7 +61,8 @@ interface App {
     /** The latest layout from any desktop, for versions without desktops. */
     saves: Save[]
     /** By desktop id, '*' for windows on all or several desktops, or Engine.SHARED_KEY for the
-     *  layout all desktops share. Without a prototype. */
+     *  layout all desktops share; each also per activity (Engine.activityLayoutKey). Without a
+     *  prototype. */
     desktops: Record<string, Layout>
     opens?: Opening[]
 }
@@ -192,8 +193,8 @@ interface HandoffSource { resourceClass: string; pid: number; fixedSize: boolean
 interface Handoff {
     from: HandoffSource
     cls: string
-    /** The desktop a window takes it over on. */
-    desktopKey: string
+    /** The desktop and activity a window takes it over on (main.qml placeKeyOf). */
+    placeKey: string
     /** Where the layout is kept (Group.layoutKey). */
     layoutKey: string
     caption: string
@@ -202,12 +203,13 @@ interface Handoff {
     before: LayoutBefore
 }
 
-/** An app's open windows on one desktop key. */
+/** An app's open windows on one desktop and activity. */
 interface Group {
     key: string
     cls: string
-    desktopKey: string
-    /** Where its layout is kept: desktopKey, or Engine.SHARED_KEY (main.qml layoutKeyOf). */
+    /** Its desktop and activity (main.qml placeKeyOf). */
+    placeKey: string
+    /** Where its layout is kept: the desktop key, or Engine.SHARED_KEY (main.qml layoutKeyOf). */
     layoutKey: string
     /** The app's latest layout, when it restored from that, having none under layoutKey. */
     borrowed: Layout | null
@@ -260,6 +262,12 @@ interface Entry {
     cls: string
     resourceClass: string
     desktopKey: string
+    /** The activity it is on, '*' for all, several or the only one (main.qml activityKeyOf). */
+    activityKey: string
+    /** It opened maximized, and no maximize or un-maximize was asked for since. */
+    openedMaximized: boolean
+    /** KWin's placement had maximized it, and its restore undid that (main.qml unmaximizePlaced). */
+    unmaximizedPlaced: boolean
     groupKey: string
     label: string
     /** Its restore is decided: done, declined, or not for it. */
@@ -287,6 +295,10 @@ interface Entry {
     tile: TileRef | null
     free: Geometry | null
     pendingTile: PendingTile | null
+    /** While it is tracked for the first time, in KWin's windowAdded: KWin hasn't suspended the app. */
+    opening: boolean
+    /** Assigned to the window while it was hidden: restored once it is shown (assignSave, restoreShown). */
+    held: Save | null
     /** The tile it was maximized from, while maximized (main.qml onMaximizeAboutToChange). */
     maxTile: MaxTile | null
     /** The tile it was maximized from, set aside while the user's drag or resize took it out of
@@ -306,8 +318,10 @@ interface Entry {
     geometryHandler: KHandler | null
     tileHandler: KHandler | null
     desktopsHandler: KHandler | null
+    activitiesHandler: KHandler | null
     outputHandler: KHandler | null
     desktopFileHandler: KHandler | null
+    minimizedHandler: KHandler | null
     maximizeHandler: KHandler | null
     maximizedHandler: KHandler | null
     moveFinishedHandler: KHandler | null

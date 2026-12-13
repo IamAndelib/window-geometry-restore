@@ -11,7 +11,8 @@
 //              names them (as app k, titled c; a web app named by a rule on its title)
 //         d holds one layout per virtual desktop (key: the desktop's id, or '*' for windows on
 //         all or several desktops), or SHARED_KEY: the one layout all desktops share (the
-//         default setting). w is the latest layout from any desktop: what a key without a layout
+//         default setting). Each is kept per activity when there are several (activityLayoutKey):
+//         '<key>@<start of the activity's id>'. w is the latest layout from any desktop: what a key without a layout
 //         restores, and what versions without d read.
 //   save: { c: caption, x: globalX, y: globalY, w: width, h: height,
 //           o: { x, y, s: outputSerial, n: outputName }  output-relative position,
@@ -40,6 +41,9 @@ var MAX_DESKTOP_KEY = 64
 // The layout key all desktops share when they aren't remembered separately (main.qml
 // layoutKeyOf). Not '*', the windows on all desktops' own layout when they are.
 var SHARED_KEY = 'shared'
+// Between a layout's desktop part (a desktop's id, '*' or SHARED_KEY) and its activity's
+// (activityLayoutKey): in neither of them.
+var ACTIVITY_MARK = '@'
 var MAX_TILE_DEPTH = 32
 
 // Matching and timings (main.qml)
@@ -865,20 +869,55 @@ function undoLayout(state, cls, key, recorded, before) {
     return true
 }
 
+// The key of a layout kept for one activity: `key` (a desktop's id, '*' or SHARED_KEY) and the
+// start of the activity's id, 80 of its 128 bits. Whole, two ids would be longer than
+// MAX_DESKTOP_KEY, and 1.5.0 and older drop such layouts. `key` itself for '*' (main.qml
+// activityKeyOf).
+/**
+ * @param {string} key
+ * @param {string} activityKey
+ * @returns {string}
+ */
+function activityLayoutKey(key, activityKey) {
+    return activityKey === '*' ? key : key + ACTIVITY_MARK + activityKey.slice(0, 23)
+}
+
+/**
+ * @param {string} key
+ * @returns {boolean}
+ */
+function isActivityKey(key) {
+    return key.indexOf(ACTIVITY_MARK) !== -1
+}
+
+// Whether layouts under `key` are restored from with these settings.
+/**
+ * @param {string} key
+ * @param {boolean} perDesktop
+ * @param {boolean} perActivity
+ * @returns {boolean}
+ */
+function isKeyInUse(key, perDesktop, perActivity) {
+    return (perActivity || !isActivityKey(key)) && (perDesktop || key.split(ACTIVITY_MARK)[0] === SHARED_KEY)
+}
+
 // Makes each app's latest layout, from any desktop (App.saves), its layout under `key`: the
 // one layout all desktops share when they aren't remembered separately (main.qml layoutKeyOf).
-// Every close keeps the latest layout, so a store saved per desktop is shared at once. Returns
-// the number of apps.
+// Every close keeps the latest layout, so a store saved per desktop is shared at once. With
+// layouts kept per activity, not for an app that has some: the one under `key` is its windows'
+// on all activities then. Returns the number of apps.
 /**
  * @param {State} state
  * @param {string} key
+ * @param {boolean} perActivity
  * @returns {number}
  */
-function shareLatest(state, key) {
+function shareLatest(state, key, perActivity) {
     var shared = 0
     for (var cls in state.apps) {
         var app = state.apps[cls]
         if (!isObject(app.desktops) || !app.saves.length) continue
+        if (perActivity && Object.keys(app.desktops).some(isActivityKey)) continue
         app.desktops[key] = { lastAccess: app.lastAccess, saves: app.saves }
         shared++
     }
@@ -907,6 +946,41 @@ function latestLayout(state, cls) {
 function layoutFor(state, cls, key) {
     var app = state.apps[cls]
     return app && isObject(app.desktops) && app.desktops[key] ? app.desktops[key] : null
+}
+
+// What an app restores from under a key without a layout (main.qml startSession), or null, read
+// only. For one desktop on one activity: that desktop's layout used last, from any activity, or
+// the one kept before activities were. Else, or without one: the app's latest.
+/**
+ * @param {State} state
+ * @param {string} cls
+ * @param {string} key
+ * @returns {Layout | null}
+ */
+function layoutToBorrow(state, cls, key) {
+    var app = state.apps[cls]
+    var desktop = key.split(ACTIVITY_MARK)[0]
+    /** @type {Layout | null} */
+    var found = null
+    if (desktop !== SHARED_KEY && app && isObject(app.desktops)) {
+        for (var other in app.desktops) {
+            var layout = app.desktops[other]
+            if (other.split(ACTIVITY_MARK)[0] === desktop && (!found || layout.lastAccess > found.lastAccess)) found = layout
+        }
+    }
+    return found ? { lastAccess: found.lastAccess, saves: found.saves } : latestLayout(state, cls)
+}
+
+// What an app saved under its window class by an earlier version restores from once: the class's
+// layout under the same key, or the one those versions kept, which knew no activities.
+/**
+ * @param {State} state
+ * @param {string} cls
+ * @param {string} key
+ * @returns {Layout | null}
+ */
+function legacyLayoutFor(state, cls, key) {
+    return layoutFor(state, cls, key) || layoutFor(state, cls, key.split(ACTIVITY_MARK)[0])
 }
 
 /**

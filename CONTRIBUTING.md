@@ -38,18 +38,25 @@ on, and how to test a change before it reaches anyone's desktop.
 
 ## How the runtime works
 - **Groups.** Windows are tracked per *group*: an app on one virtual desktop key (the desktop's
-  UUID, or `*` for windows on all or several desktops). Groups are per desktop at runtime either
-  way, so a window on another desktop than the app's open windows starts a group of its own.
+  UUID, or `*` for windows on all or several desktops) and one activity key (its UUID, or `*` for
+  windows on all or several, and with a single activity; `placeKeyOf`). Groups are per desktop and
+  activity at runtime whatever the settings, so a window on another desktop or activity than the
+  app's open windows starts a group of its own.
   - Where a group's layout is kept is its `layoutKey` (`layoutKeyOf`): its desktop key with
     *Remember windows separately on each virtual desktop* on, else `Engine.SHARED_KEY`, one layout
     per app that every desktop shares (not `*`, which stays the all-desktops windows' own layout
     for switching back). Switched to shared, each app's latest layout (`App.saves`) becomes its
     shared one at load (`Engine.shareLatest`).
+    With *Remember windows separately on each activity* on (the default), a group on one of
+    several activities adds its activity (`Engine.activityLayoutKey`: `shared@<23 characters of
+    its id>`, since 1.5.0 and older drop keys over 64). The plain key is then the layout of
+    windows on all activities, and `shareLatest` leaves it alone.
   - Groups sharing a layout close one after another at a logout: `finalizeMonitor` keeps, with a
-    monitor's new part, the saves other desktops closed there in the same burst (`burstBefore`,
-    `Save.closedOn`).
-  - A group with no layout under its key restores from the app's latest layout, read only
-    (`Engine.latestLayout`, `startSession`); its first close gives the key its own.
+    monitor's new part, the saves other desktops and activities closed there in the same burst
+    (`burstBefore`, `Save.closedOn`).
+  - A group with no layout under its key borrows one, read only (`Engine.layoutToBorrow`,
+    `startSession`): with layouts per desktop, the one its desktop used last on any activity,
+    or else the app's latest; its first close gives the key its own.
   - The app is its *app key* (`Engine.appKeyFor`): the window's desktop file name, or its
     class when the two differ only in case. It is read when the window is tracked and again
     whenever KWin changes its desktop file name: a fresh window is then restored as the new app,
@@ -280,6 +287,28 @@ on, and how to test a change before it reaches anyone's desktop.
   frame taller than `clientGeometry` has a title bar. An app drawing its own (GTK, Chrome) has
   none from KWin; Breeze can hide it on maximized windows. QGIS 3.28's splash and Kdenlive 26.08's
   welcome screen have none (frame = client), their main windows one.
+- **Activities** (6.8.4, `Window::activities`, `Workspace::activities`): a window's list of ids is
+  empty when it is on all activities, also when it is on each of several. A new Wayland window gets
+  the current activity before `windowAdded`. Ids are UUIDs from `kactivitymanagerd`; until it runs,
+  `Workspace.activities` is one null id, `currentActivity` is `''`, and windows opened then stay on
+  all activities. So with one activity both kinds of windows exist (`activityKeyOf` treats them
+  alike). When the service stops, the list falls back to the null id without a signal, and windows
+  keep their ids. Removing an activity puts its windows on all. Tiles and the quick-tile split
+  belong to a monitor and desktop, never to an activity. KWin shows the desktop last shown on an
+  activity when switching to it (`Activities::m_lastVirtualDesktop`).
+- **Hidden windows** (6.8.4, `WindowItem::updateVisibility`, `Window::setSuspended`): KWin
+  suspends an app once its window is hidden: on another desktop or activity than the one shown,
+  or minimized. A size written then is lost (Dolphin, Kate and Konsole keep their old one, also
+  once shown): a restored window moves but keeps its size, a maximized one is maximized at its
+  old size. So `assignSave` leaves a restore due meanwhile until the window is shown
+  (`Entry.held`, `restoreShown`). A window a rule opens hidden isn't suspended yet and takes its size;
+  its quick tile, which needs focus, waits until it is shown (`startTile`).
+- **Window placement setting** (6.8.4, `Placement::place`, `kwinrc [Windows] Placement`): applied
+  as a window maps, before `windowAdded`. `Maximizing` comes as the window's initial maximize
+  mode (`XdgToplevelWindow::initialMaximizeMode`), so to a script it looks like an app that asked
+  to be maximized. QML scripts don't get KWin's `options`, so `placesMaximized` reads the file,
+  and `unmaximizePlaced` undoes it for a window saved floating or tiled. Dialogs are maximized by
+  it too.
 - **Placement** (6.8.3): KWin maximizes a window on its `moveResizeOutput()`, the output under
   the centre of the geometry last written (`XdgToplevelWindow::maximize`, `Window`), so a restore
   keeps that centre on the save's monitor (`targetFor`). `minSize`/`maxSize` are the client's

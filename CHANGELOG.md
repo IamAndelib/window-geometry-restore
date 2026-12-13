@@ -2,6 +2,19 @@
 
 Notable changes to Window Geometry Restore. Each release's GitHub notes are published from its section here.
 
+## [1.5.1] - 2026-12-14
+
+**Changes**
+- **KDE activities.** An app open on one activity no longer stops its windows on another from being restored or saved.
+- **New setting: Remember windows separately on each activity** (on by default). An app keeps a layout for each activity. One where you never closed the app borrows its latest layout until you close it there. With a single activity, nothing changes.
+- **Recommended: KDE's default window placement.** The README now explains why (System Settings > Window Management > Window Behavior), and what the limits of "Maximized" are.
+
+**Fixes**
+- **Windows restored while hidden get their right size and tile.** KWin suspends an app whose window is on another desktop or activity, or minimized, and a size set then was lost. The restore now waits until the window is shown. Not covered: a restore due while the screen is locked or off.
+- **With KWin's window placement "Maximized", windows saved at a normal size or in a tile are restored.** They stayed maximized before. They show maximized for a moment first, and an app that itself asks to open maximized is restored to its saved size too.
+
+Going back to 1.5.0 works. With several activities, it restores the windows of the activity you closed the app on last.
+
 ## [1.5.0] - 2026-12-08
 
 **Changes**

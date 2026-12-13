@@ -33,6 +33,8 @@ Item {
     property bool restoreMaximizedTile: true
     // Layouts kept per virtual desktop (setting), or one per app that all desktops share.
     property bool perDesktop: false
+    // Layouts kept per activity (setting), or the same ones on every activity.
+    property bool perActivity: true
     property var excluded: Engine.parseList('')
     // Problems already logged once (see logOnce): { key: true }
     property var reported: ({})
@@ -48,13 +50,14 @@ Item {
     // each monitor's part until the app's next close on that monitor (or of a window placed from
     // it), so a crash or power loss still restores the last layout.
     property var store: Engine.newState()
-    // Runtime, per group (Group: an app on one desktop key, see desktopKeyOf) with open windows.
+    // Runtime, per group (Group: an app on one desktop and activity, see placeKeyOf) with open windows.
     property var live: ({})
     // Runtime, per window id (Entry):
     // - `home`: the window's geometry on its own monitor: the last one seen while not away (see
     //   isAway), or the saved one after a provisional placement; null once the user moves it.
     // - `tile`: the last tile seen; `free`: the last floating geometry (both save-shaped).
     // - `pendingTile`: a quick tile waiting for the window to become active.
+    // - `held`: the save to restore once the window is shown (assignSave).
     property var tracked: ({})
     // Geometry writes that have not stuck yet (Retry).
     property var retries: []
@@ -148,6 +151,7 @@ Item {
         restoreTiles = KWin.readConfig('restoreTiles', true)
         restoreMaximizedTile = KWin.readConfig('restoreMaximizedTile', true)
         perDesktop = KWin.readConfig('perDesktop', false)
+        perActivity = KWin.readConfig('perActivity', true)
         // The exclusion list's config key is still the one of earlier versions.
         excluded = Engine.parseList(KWin.readConfig('blacklist', defaultExcluded))
         dbg('excluded apps: ' + (excluded.exact.length + excluded.patterns.length))
@@ -166,14 +170,14 @@ Item {
             lastWritten = raw
         }
         store = result.state
-        if (!perDesktop) Engine.shareLatest(store, Engine.SHARED_KEY)
+        if (!perDesktop) Engine.shareLatest(store, Engine.SHARED_KEY, perActivity)
         followSavedCloses()
         var removed = Engine.pruneExpired(store, Date.now())
         var count = 0
         for (var cls in store.apps) {
-            // Only the layouts restored from: desktops' own ones stay for switching back.
+            // Only the layouts restored from: desktops' and activities' own ones stay for switching back.
             for (var key in store.apps[cls].desktops) {
-                if (perDesktop || key === Engine.SHARED_KEY) count += store.apps[cls].desktops[key].saves.length
+                if (Engine.isKeyInUse(key, perDesktop, perActivity)) count += store.apps[cls].desktops[key].saves.length
             }
         }
         log('loaded ' + count + ' saved window(s) for ' + Object.keys(store.apps).length + ' app(s)' +
@@ -250,18 +254,42 @@ Item {
         return String(desktops[0].id)
     }
 
-    // Where a group's layout is kept: its desktop key, or, with desktops not remembered
-    // separately, the key all desktops share. Runtime groups stay per desktop either way, so a
-    // window on another desktop than the app's running windows is still a first window there.
+    // The activity a window belongs to: the activity's id when the window is on exactly one of
+    // several, '*' when it is on all or several. Also with a single activity: windows opened before
+    // the activity service runs are on all of them, later ones on that one, and all are one app's.
     /**
-     * @param {string} desktopKey
+     * @param {KWindow} w
      * @returns {string}
      */
-    function layoutKeyOf(desktopKey) {
-        return perDesktop ? desktopKey : Engine.SHARED_KEY
+    function activityKeyOf(w) {
+        var activities = w.activities || []
+        return (Workspace.activities || []).length > 1 && activities.length === 1 ? String(activities[0]) : '*'
     }
 
-    // Puts a tracked window in the group of its app on its current desktop key.
+    // Where a window is, for what runs independently: an app's windows on one desktop and activity
+    // are a group.
+    /**
+     * @param {Entry} entry
+     * @returns {string}
+     */
+    function placeKeyOf(entry) {
+        return entry.desktopKey + '\n' + entry.activityKey
+    }
+
+    // Where a group's layout is kept: its desktop key, or, with desktops not remembered
+    // separately, the key all desktops share; and, with activities remembered separately, the
+    // activity's part (Engine.activityLayoutKey). Runtime groups stay per desktop and activity either way,
+    // so a window on another than the app's running windows is still a first window there.
+    /**
+     * @param {string} desktopKey
+     * @param {string} activityKey
+     * @returns {string}
+     */
+    function layoutKeyOf(desktopKey, activityKey) {
+        return Engine.activityLayoutKey(perDesktop ? desktopKey : Engine.SHARED_KEY, perActivity ? activityKey : '*')
+    }
+
+    // Puts a tracked window in the group of its app on its current desktop and activity.
     /**
      * @param {Entry} entry
      * @returns {Group}
@@ -269,12 +297,14 @@ Item {
     function joinGroup(entry) {
         var w = entry.w
         entry.desktopKey = desktopKeyOf(w)
-        entry.groupKey = entry.cls + '\n' + entry.desktopKey
+        entry.activityKey = activityKeyOf(w)
+        entry.groupKey = entry.cls + '\n' + placeKeyOf(entry)
         // x11DesktopNumber is KWin's name for a desktop's position, on Wayland too.
-        entry.label = entry.cls + (entry.desktopKey === '*' ? ' (all desktops)' : ' (desktop ' + w.desktops[0].x11DesktopNumber + ')')
+        entry.label = entry.cls + ' (' + (entry.desktopKey === '*' ? 'all desktops' : 'desktop ' + w.desktops[0].x11DesktopNumber) +
+            (entry.activityKey === '*' ? '' : ', activity ' + entry.activityKey.slice(0, 8)) + ')'
         if (!live[entry.groupKey]) {
             live[entry.groupKey] = {
-                key: entry.groupKey, cls: entry.cls, desktopKey: entry.desktopKey, layoutKey: layoutKeyOf(entry.desktopKey), label: entry.label,
+                key: entry.groupKey, cls: entry.cls, placeKey: placeKeyOf(entry), layoutKey: layoutKeyOf(entry.desktopKey, entry.activityKey), label: entry.label,
                 legacyCls: entry.resourceClass !== entry.cls ? entry.resourceClass : null,
                 open: [], buffer: [], session: null, settled: false, borrowed: null
             }
@@ -288,7 +318,7 @@ Item {
     // and the app's window then opened at its size. A window opening soon after (HANDOFF_MS) is
     // the one it handed over to if it is the same app (app key or window class: a KWin rule can
     // give an app's windows their own desktop file names, as for LibreOffice's components) on the
-    // same desktop, no other window of the app is open (it is starting), and it comes from the
+    // same desktop and activity, no other window of the app is open (it is starting), and it comes from the
     // same process, or the closed window couldn't be resized, as a splash screen can't
     // (LibreOffice's comes from another process on a first start). That save is
     // undone: the app's layout is again what it was before. The closed window was untouched,
@@ -301,7 +331,7 @@ Item {
         var undone = false
         for (var i = handoffs.length - 1; i >= 0; i--) {
             var h = handoffs[i]
-            if (h.desktopKey !== entry.desktopKey || !isAppOf(entry, h)) continue
+            if (h.placeKey !== placeKeyOf(entry) || !isAppOf(entry, h)) continue
             if (!h.from.fixedSize && !(h.from.pid > 0 && h.from.pid === entry.w.pid)) continue
             var running = false
             for (var id in tracked) {
@@ -333,7 +363,7 @@ Item {
         return entry.cls === h.cls || entry.resourceClass === h.from.resourceClass
     }
 
-    // Takes a window out of its group when it moves to another desktop or app. Closes buffered
+    // Takes a window out of its group when it moves to another desktop, activity or app. Closes buffered
     // there are completed if it leaves a monitor without the app's windows. Returns whether the
     // window was still waiting for its restore in that group.
     /**
@@ -350,8 +380,6 @@ Item {
         }
         if (old.buffer.length && finalizeLeftMonitors(old)) persist()
         if (!old.open.length) delete live[old.key]
-        entry.provisional = null
-        cancelPendingTile(entry)
         return waiting
     }
 
@@ -381,14 +409,15 @@ Item {
         var cls = predicted || named
         /** @type {Entry} */
         var entry = {
-            id: id, w: w, cls: cls, resourceClass: resourceClass, desktopKey: '', groupKey: '', label: cls,
+            id: id, w: w, cls: cls, resourceClass: resourceClass, desktopKey: '', activityKey: '', groupKey: '', label: cls,
             assigned: !!adopted, userPlaced: false, provisional: null, openedAt: adopted ? 0 : Date.now(),
             opened: adopted ? null : { x: Math.round(w.x), y: Math.round(w.y), w: Math.round(w.width), h: Math.round(w.height) }, restoredFrom: null, placedFrom: null, dialog: null, framed: null, unmaximizedUntil: 0,
+            openedMaximized: w.maximizeMode === 3, unmaximizedPlaced: false,
             openedKey: named, openingCaption: caption, learnedAs: null, learnings: 0, prediction: predicted ? { from: named, until: Date.now() + Engine.PREDICTION_MS } : null,
-            home: null, tile: null, free: null, pendingTile: null,
+            home: null, tile: null, free: null, pendingTile: null, opening: true, held: null,
             maxTile: null, draggedMaxTile: null, swapping: false, requestedMode: Number(w.maximizeMode) || 0, floatingTarget: null,
             captionHandler: null, moveHandler: null, geometryHandler: null, tileHandler: null,
-            desktopsHandler: null, outputHandler: null, desktopFileHandler: null,
+            desktopsHandler: null, activitiesHandler: null, outputHandler: null, desktopFileHandler: null, minimizedHandler: null,
             maximizeHandler: null, maximizedHandler: null, moveFinishedHandler: null
         }
         tracked[id] = entry
@@ -398,6 +427,8 @@ Item {
         entry.geometryHandler = connectSignal(w, 'frameGeometryChanged', function () { noteGeometry(id) })
         entry.tileHandler = connectSignal(w, 'tileChanged', function () { noteTile(id) })
         entry.desktopsHandler = connectSignal(w, 'desktopsChanged', function () { onDesktopsChanged(id) })
+        entry.minimizedHandler = connectSignal(w, 'minimizedChanged', function () { if (entry.held || entry.pendingTile) onShownChanged() })
+        entry.activitiesHandler = connectSignal(w, 'activitiesChanged', function () { onActivitiesChanged(id) })
         entry.outputHandler = connectSignal(w, 'outputChanged', function () { onOutputChanged(id) })
         entry.desktopFileHandler = connectSignal(w, 'desktopFileNameChanged', function () { onAppKeyChanged(id) })
         entry.maximizeHandler = connectSignal(w, 'maximizedAboutToChange', function (mode) { onMaximizeAboutToChange(id, Number(mode)) })
@@ -407,6 +438,7 @@ Item {
         dbg('tracking window for ' + entry.label + (predicted ? ', opened as ' + named + ' titled "' + caption + '", as it does before KWin names it' : ''))
         if (predicted) ensureTick()
         if (!adopted) placeNewWindow(entry, group)
+        entry.opening = false
         // Without a restore under way, the app is running here from this window on.
         if (!group.session) group.settled = true
     }
@@ -420,7 +452,7 @@ Item {
     function placeNewWindow(entry, group) {
         // Nothing saved that this window could be restored from: no need to read the rules.
         if (!group.session && !Engine.hasLayouts(store.apps[group.cls]) &&
-                !(group.legacyCls && Engine.layoutFor(store, group.legacyCls, group.layoutKey))) return
+                !(group.legacyCls && Engine.legacyLayoutFor(store, group.legacyCls, group.layoutKey))) return
         var rule = geometryRuleOf(entry.w)
         if (group.session && group.session.monitor && !sameMonitor(group.session.monitor, monitorOf(entry))) {
             dbg(entry.label + ': a restore for another monitor is under way, leaving this window')
@@ -436,19 +468,48 @@ Item {
         }
     }
 
-    // The first KWin window rule that places or sizes this window, or null. The rules file is
-    // read afresh, never created or written: StandardPaths finds it only if it exists.
+    // What `read` makes of one of KWin's configuration files, or null without one. Read afresh,
+    // never created or written: StandardPaths finds a file only if it exists.
+    /**
+     * @template T
+     * @param {string} name
+     * @param {(value: (key: string) => RuleValue) => T | null} read
+     * @returns {T | null}
+     */
+    function readConfigFile(name, read) {
+        var url = String(StandardPaths.locate(StandardPaths.GenericConfigLocation, name) || '')
+        if (!url) return null
+        var file = Qt.createQmlObject('import QtCore; Settings { location: ' + JSON.stringify(url) + ' }', root)
+        try {
+            return read(function (key) { return file.value(key, undefined) })
+        } finally {
+            file.destroy()
+        }
+    }
+
+    // Whether KWin maximizes every new window (System Settings, Window Behavior: the window
+    // placement Maximized). Scripts in QML can't read KWin's options.
+    /**
+     * @returns {boolean}
+     */
+    function placesMaximized() {
+        try {
+            return readConfigFile('kwinrc', function (value) { return value('Windows/Placement') === 'Maximizing' }) === true
+        } catch (e) {
+            logOnce('placement', "reading KWin's window placement failed: " + e)
+            return false
+        }
+    }
+
+    // The first KWin window rule that places or sizes this window, or null.
     /**
      * @param {KWindow} w
      * @returns {Rule | null}
      */
     function geometryRuleOf(w) {
         try {
-            var url = String(StandardPaths.locate(StandardPaths.GenericConfigLocation, 'kwinrulesrc') || '')
-            if (!url) return null
-            var file = Qt.createQmlObject('import QtCore; Settings { location: ' + JSON.stringify(url) + ' }', root)
-            try {
-                var rules = Engine.parseRules(function (key) { return file.value(key, undefined) })
+            return readConfigFile('kwinrulesrc', function (value) {
+                var rules = Engine.parseRules(value)
                 rules.forEach(function (r) {
                     if (r.unreadable) logOnce('rule:' + r.id + '/' + r.unreadable, 'cannot read the regular expression of KWin window rule ' +
                         (r.description || r.id) + ' (' + r.unreadable + '): matching its plain text instead')
@@ -459,9 +520,7 @@ Item {
                     resourceName: String(w.resourceName || ''),
                     caption: String(w.captionNormal !== undefined ? w.captionNormal : (w.caption || ''))
                 })
-            } finally {
-                file.destroy()
-            }
+            })
         } catch (e) {
             logOnce('rules', 'reading KWin window rules failed: ' + e)
             return null
@@ -479,6 +538,8 @@ Item {
         var label = entry.label
         // Sent elsewhere by the user: not as the script left it (Engine.keepsPlacement).
         entry.opened = null
+        entry.held = null
+        entry.provisional = null
         // Waiting to be tiled and maximized: maximized, as it would have been without the tile.
         dropPendingTile(entry)
         // Maximized from a tile on the desktop it left (onMaxTileLeft), checked once it has its new key.
@@ -490,6 +551,34 @@ Item {
         }
         joinGroup(entry).settled = true
         dbg('window of ' + label + ' moved, now in ' + entry.label)
+    }
+
+    // A window sent to another activity joins the app's group there, as on another desktop. Tiles
+    // and monitors are the same on every activity, so a tile waited for or maximized from stays,
+    // and so does a place on a missing screen or one waiting until the window is shown.
+    /**
+     * @param {string} id
+     */
+    function onActivitiesChanged(id) {
+        var entry = tracked[id]
+        if (!entry) return
+        if (entry.held || entry.pendingTile) onShownChanged()
+        if (activityKeyOf(entry.w) === entry.activityKey) return
+        var label = entry.label
+        // Sent elsewhere by the user: not as the script left it (Engine.keepsPlacement).
+        entry.opened = null
+        if (leaveGroup(entry)) {
+            entry.assigned = true
+            log(label + ': window moved to another activity before its restore, not restoring it')
+        }
+        joinGroup(entry).settled = true
+        dbg('window of ' + label + ' is on another activity, now in ' + entry.label)
+    }
+
+    // The first activity added beside the only one, or the last but one removed: that decides
+    // whether windows' activities count (activityKeyOf).
+    function onActivityListChanged() {
+        for (var id in tracked) onActivitiesChanged(id)
     }
 
     // KWin reports a window's new monitor after moving it. A user move can leave a monitor without
@@ -518,10 +607,13 @@ Item {
         delete tracked[entry.id]
         unwatchCaption(entry)
         cancelPendingTile(entry)
+        entry.held = null
         disconnectSignal(entry.w, 'interactiveMoveResizeStarted', entry.moveHandler)
         disconnectSignal(entry.w, 'frameGeometryChanged', entry.geometryHandler)
         disconnectSignal(entry.w, 'tileChanged', entry.tileHandler)
         disconnectSignal(entry.w, 'desktopsChanged', entry.desktopsHandler)
+        disconnectSignal(entry.w, 'minimizedChanged', entry.minimizedHandler)
+        disconnectSignal(entry.w, 'activitiesChanged', entry.activitiesHandler)
         disconnectSignal(entry.w, 'outputChanged', entry.outputHandler)
         disconnectSignal(entry.w, 'desktopFileNameChanged', entry.desktopFileHandler)
         disconnectSignal(entry.w, 'maximizedAboutToChange', entry.maximizeHandler)
@@ -571,7 +663,11 @@ Item {
         // Waiting to be tiled and maximized, and the restore stays: maximized, as it would have been.
         if (!(fresh && from)) dropPendingTile(entry)
         var waiting = leaveGroup(entry)
-        if (fresh && from) undoRestore(entry, from)
+        entry.provisional = null
+        cancelPendingTile(entry)
+        // Waiting to be shown: the old app's restore hasn't touched it.
+        if (fresh && from && !entry.held) undoRestore(entry, from)
+        entry.held = null
         entry.cls = cls
         entry.resourceClass = resourceClass
         entry.restoredFrom = null
@@ -632,7 +728,14 @@ Item {
             dropRetries(entry.id)
             var before = from.before
             // The app opened it maximized, or KWin tiled it: the restore didn't touch it.
-            if (before.maximized || before.tile) return
+            if (before.maximized || before.tile) {
+                // Unless KWin had maximized it and the restore didn't keep that (unmaximizePlaced).
+                if (before.maximized && entry.unmaximizedPlaced) {
+                    w.setMaximize(true, true)
+                    entry.openedMaximized = true
+                }
+                return
+            }
             // Maximized from the tile the old app's save put it in: not back into it on the
             // un-maximize below.
             dropMaxTile(entry)
@@ -876,6 +979,13 @@ Item {
     function snapshotWindow(entry) {
         var w = entry.w
         try {
+            // Never shown since its restore was due (assignSave): where KWin opened it isn't the
+            // user's layout, the save it waited for is.
+            if (entry.held) {
+                return Engine.makeSave(Object.assign({}, entry.held, {
+                    caption: Engine.openingTitle(w.caption), closedAt: nextCloseTime(), closedOn: placeKeyOf(entry)
+                }))
+            }
             if (w.fullScreen || !(w.width >= 1) || !(w.height >= 1)) return null
             // Away only with a home (see isAway).
             var home = isAway(entry) ? entry.home : null
@@ -919,7 +1029,7 @@ Item {
             fields.framed = entry.framed
             // When it closed, in close order (equal matches are ranked by it: Engine.closeRanks).
             fields.closedAt = nextCloseTime()
-            fields.closedOn = entry.desktopKey
+            fields.closedOn = placeKeyOf(entry)
             // The tile as last seen while the window was open: on close, KWin lets go of the window
             // before scripts hear of it, and resets the quick-tile split if no quick tile is used.
             var current = away ? null : describeTile(w.tile)
@@ -1003,8 +1113,8 @@ Item {
     // The windows that closed together on one monitor (each within BURST_MS of the next) become
     // that monitor's part of the group's layout (layoutKeyOf), or of the latest layout it
     // restored from (borrowed). Other monitors keep theirs, except the saves these windows were
-    // placed from: a window moved here keeps no save where it left. Desktops sharing a layout
-    // close their groups one after another (a logout): the windows other desktops closed on this
+    // placed from: a window moved here keeps no save where it left. Desktops and activities sharing a
+    // layout close their groups one after another (a logout): the windows others closed on this
     // monitor in the same burst stay part of it.
     /**
      * @param {Group} group
@@ -1041,8 +1151,8 @@ Item {
         for (var k = 0; layout && k < layout.saves.length; k++) {
             var save = layout.saves[k]
             if (sameMonitor(save.output, monitor)) {
-                // Another desktop's close: this group's own earlier ones are replaced, as always.
-                if (sharedBurst.indexOf(save) !== -1 && save.closedOn !== group.desktopKey && replaced.indexOf(save) === -1) kept.push(save)
+                // Another desktop's or activity's close: this group's own earlier ones are replaced, as always.
+                if (sharedBurst.indexOf(save) !== -1 && save.closedOn !== group.placeKey && replaced.indexOf(save) === -1) kept.push(save)
                 continue
             }
             // By identity: the store keeps a layout's save objects while the script runs (recordLayout
@@ -1062,7 +1172,7 @@ Item {
         if (handoff && before) {
             pruneHandoffs(Date.now())
             handoffs.push({
-                from: handoff, cls: group.cls, desktopKey: group.desktopKey, layoutKey: group.layoutKey, caption: saves[0].caption,
+                from: handoff, cls: group.cls, placeKey: group.placeKey, layoutKey: group.layoutKey, caption: saves[0].caption,
                 until: Date.now() + Engine.HANDOFF_MS, recorded: recorded, before: before
             })
         }
@@ -1231,9 +1341,9 @@ Item {
     }
 
     // Only the group's layout is restored (layoutKeyOf): its own desktop's when desktops are
-    // remembered separately, else the one all desktops share. A desktop the app never closed on
-    // borrows its latest layout, from any desktop, read only: its first close there gives the
-    // desktop its own. With `monitor`, only that monitor's part of it.
+    // remembered separately, else the one all desktops share. A desktop or activity the app
+    // never closed on borrows one, read only (Engine.layoutToBorrow): its first close there gives
+    // it its own. With `monitor`, only that monitor's part of it.
     // An app keyed by its desktop file name that has nothing saved under that key yet (saved by
     // a version that keyed by window class) restores once from its class's layout, read only.
     // A web app shared that layout with its browser: only windows whose caption matches take a
@@ -1245,10 +1355,10 @@ Item {
      */
     function startSession(group, monitor) {
         var saved = Engine.layoutFor(store, group.cls, group.layoutKey)
-        var borrowed = !saved && Engine.latestLayout(store, group.cls)
+        var borrowed = !saved && Engine.layoutToBorrow(store, group.cls, group.layoutKey)
         if (borrowed) saved = group.borrowed = borrowed
         var legacy = !saved && !!group.legacyCls && !Engine.hasLayouts(store.apps[group.cls])
-        if (legacy && group.legacyCls) saved = Engine.layoutFor(store, group.legacyCls, group.layoutKey)
+        if (legacy && group.legacyCls) saved = Engine.legacyLayoutFor(store, group.legacyCls, group.layoutKey)
         if (!saved) return false
         var saves = saved.saves
         if (monitor) {
@@ -1266,7 +1376,7 @@ Item {
         dbg(group.label + ': restore session started - ' + saves.length + ' saved window(s)' +
             (monitor ? ' for ' + monitor.name + ', where it has no window yet' : '') +
             (legacy ? ' saved under ' + group.legacyCls + ' by an earlier version' : '') +
-            (borrowed ? ' from its latest layout (none saved here yet)' : ''))
+            (borrowed ? ' borrowed from where it was last used (none saved here yet)' : ''))
         ensureTick()
         return true
     }
@@ -1330,6 +1440,7 @@ Item {
         if (entry.userPlaced) return
         entry.userPlaced = true
         entry.provisional = null
+        entry.held = null
         entry.home = null
         cancelPendingTile(entry)
         var session = live[entry.groupKey].session
@@ -1481,6 +1592,16 @@ Item {
         }
         unwatchCaption(entry)
         removeFromArray(session.pending, entry.id)
+        // KWin suspends an app whose window was shown and is hidden now: a size written then is lost,
+        // also once the window is shown, and a maximized or tiled window keeps its old size. So a
+        // restore due meanwhile (the deadline, a late title) waits until the window is shown
+        // (restoreShown). Not one due as the window opens, even if hidden (a window rule): the app
+        // isn't suspended yet.
+        if (!entry.opening && !isShownNow(w)) {
+            entry.held = session.saves[match.index]
+            log(entry.label + ': the window is hidden, restoring it once it is shown')
+            return
+        }
         var moved = false
         try {
             moved = applySave(entry, session.saves[match.index], Date.now() + Engine.RESTORE_TIMEOUT_MS)
@@ -1515,6 +1636,52 @@ Item {
         for (var j = 0; j < session.pending.length; j++) unwatchCaption(tracked[session.pending[j]])
         closeSession(group)
         dbg(group.label + ': restore session ended')
+    }
+
+    // ---- restores waiting for a hidden window -----------------------------------------------
+
+    // Whether the user could see the window: on the desktop its monitor shows, on the current
+    // activity, not minimized.
+    /**
+     * @param {KWindow} w
+     * @returns {boolean}
+     */
+    function isShownNow(w) {
+        var activities = w.activities || []
+        if (w.minimized) return false
+        if (activities.length && Workspace.currentActivity && activities.indexOf(Workspace.currentActivity) === -1) return false
+        return !!w.onAllDesktops || !w.desktops.length || w.desktops.indexOf(currentDesktopOn(w.output)) !== -1
+    }
+
+    // Another desktop or activity is shown, or a window waiting for its restore or its quick tile
+    // was minimized, brought back or sent to another activity. From a later event: KWin is still
+    // switching here.
+    function onShownChanged() {
+        Qt.callLater(restoreShown)
+    }
+
+    function restoreShown() {
+        for (var id in tracked) {
+            var entry = tracked[id]
+            var save = entry.held
+            if (!save && !entry.pendingTile) continue
+            var shown = isShownNow(entry.w)
+            // A hidden window gets no focus: its time to get it, for its quick tile, starts once it
+            // is shown. Not for one saved maximized, which is maximized after a short wait anyway.
+            var pending = entry.pendingTile
+            if (pending && !pending.maximize) {
+                if (!shown && Date.now() <= pending.until) pending.until = Infinity
+                else if (shown && pending.until === Infinity) pending.until = Date.now() + Engine.RESTORE_TIMEOUT_MS
+            }
+            if (!save || !shown) continue
+            entry.held = null
+            try {
+                applySave(entry, save, Date.now() + Engine.RESTORE_TIMEOUT_MS)
+                log(entry.label + ': restored window to saved state, now that it is shown')
+            } catch (e) {
+                log(entry.label + ': placing the window failed: ' + e)
+            }
+        }
     }
 
     // ---- placement -------------------------------------------------------------------------
@@ -1701,6 +1868,7 @@ Item {
             if (!behind) return applyMaximized(entry, save, until)
             behind.maximize = save.maximized
         }
+        if (!save.maximized) unmaximizePlaced(entry)
         if (!canPlace(w)) return false
         var tiling = behind || (restoreTiles && save.tile && w.resizeable ? planTile(entry, save, false) : null)
         var free = behind ? floating : tiling && save.free ? targetFor(w, save.free) : null
@@ -1737,6 +1905,20 @@ Item {
             startTile(entry, tiling, until)
         }
         return moved
+    }
+
+    // A window that opened maximized is left so (canPlace): its app asked for it. Not when KWin's
+    // placement did it, to every window: then one saved floating or tiled is un-maximized, to be
+    // restored as with any other placement. Not once it was un-maximized or maximized since.
+    /**
+     * @param {Entry} entry
+     */
+    function unmaximizePlaced(entry) {
+        if (!entry.openedMaximized || !placesMaximized()) return
+        // The frame stays maximized until the app follows: canPlace must not wait for it.
+        entry.unmaximizedUntil = Date.now() + Engine.RETRY_MAX_AGE_MS
+        entry.unmaximizedPlaced = true
+        entry.w.setMaximize(false, false)
     }
 
     // A window closed maximized comes back maximized by KWin, with its normal geometry as the one
@@ -1910,7 +2092,8 @@ Item {
         if (!tiling.tile) {
             cancelPendingTile(entry)
             // One to be maximized waits only briefly, at its floating geometry (MAXIMIZE_TILE_WAIT_MS).
-            var wait = tiling.maximize ? Math.min(until, Date.now() + Engine.MAXIMIZE_TILE_WAIT_MS) : until
+            // Another that opens minimized gets its time once it is shown (restoreShown).
+            var wait = tiling.maximize ? Math.min(until, Date.now() + Engine.MAXIMIZE_TILE_WAIT_MS) : isShownNow(entry.w) ? until : Infinity
             /** @type {PendingTile} */
             var pending = { index: tiling.quick, rel: tiling.rel, output: tiling.output, free: tiling.free || null, maximize: tiling.maximize || 0, until: wait, handler: null }
             pending.handler = connectSignal(entry.w, 'activeChanged', function () { quickTileWhenActive(entry.id) })
@@ -2198,6 +2381,7 @@ Item {
         var entry = tracked[id]
         if (!entry) return
         entry.requestedMode = mode
+        entry.openedMaximized = false
         if (entry.swapping || !restoreMaximizedTile) return
         var w = entry.w
         if (mode !== 0) {
@@ -2911,6 +3095,18 @@ Item {
 
         function onScreensChanged() {
             root.reapplyProvisional()
+        }
+
+        function onCurrentDesktopChanged() {
+            root.onShownChanged()
+        }
+
+        function onActivitiesChanged() {
+            root.onActivityListChanged()
+        }
+
+        function onCurrentActivityChanged() {
+            root.onShownChanged()
         }
     }
 

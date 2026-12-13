@@ -41,14 +41,15 @@ const extracted = extractFunctions(qml)
 const REQUIRED_FUNCTIONS = [
     'log', 'dbg', 'logOnce', 'removeFromArray', 'connectSignal', 'disconnectSignal',
     'loadConfig', 'loadPersisted', 'persist', 'followSavedCloses', 'nextCloseTime',
-    'isValidWindow', 'desktopKeyOf', 'layoutKeyOf', 'joinGroup', 'handOff', 'pruneHandoffs', 'isAppOf', 'leaveGroup', 'trackWindow', 'placeNewWindow', 'geometryRuleOf', 'onDesktopsChanged',
+    'isValidWindow', 'desktopKeyOf', 'activityKeyOf', 'placeKeyOf', 'layoutKeyOf', 'joinGroup', 'handOff', 'pruneHandoffs', 'isAppOf', 'leaveGroup', 'trackWindow', 'placeNewWindow', 'readConfigFile', 'placesMaximized', 'geometryRuleOf', 'onDesktopsChanged', 'onActivitiesChanged', 'onActivityListChanged',
     'onOutputChanged', 'untrack', 'onAppKeyChanged', 'isOwnTitle', 'undoRestore',
     'geometryOf', 'copyGeometry', 'describeTile', 'isAway', 'isMaximized', 'isMaximizedLike', 'noteTile', 'noteGeometry',
     'onCurrentMonitor', 'waitingQuickTile', 'snapshotWindow', 'releaseWindow', 'finalizeLeftMonitors', 'finalizeMonitor', 'burstBefore',
     'resolveOutput', 'monitorOf', 'sameMonitor', 'hasWindowOn', 'currentDesktopOn', 'workArea', 'outputUnderCursor', 'isOnScreen',
     'startSessionFor', 'startSession', 'extendSession', 'closeSession', 'joinSession', 'watchCaption', 'unwatchCaption',
     'onUserMoveResize', 'dialogSizeOf', 'framedOf', 'matchFor', 'tryAssign', 'assignSave', 'endSession',
-    'canPlace', 'fitLength', 'targetFor', 'rectEquals', 'dropRetries', 'setGeometry', 'notePlacement', 'moveOntoOutput', 'applySave', 'applyMaximized', 'reapplyProvisional',
+    'isShownNow', 'onShownChanged', 'restoreShown',
+    'canPlace', 'fitLength', 'targetFor', 'rectEquals', 'dropRetries', 'setGeometry', 'notePlacement', 'moveOntoOutput', 'applySave', 'unmaximizePlaced', 'applyMaximized', 'reapplyProvisional',
     'percentText', 'rootTileFor', 'isTileAt', 'findCustomTile', 'quickRootFor', 'planTile', 'startTile', 'quickTileWhenActive',
     'restoreQuickSplit', 'cancelPendingTile', 'dropPendingTile', 'maximizeAfterTile',
     'isX11Window', 'tileAreaOf', 'tileOutputOf', 'otherQuickTileHeld', 'maxTileUsable', 'onMaximizeAboutToChange', 'setMaxTileAside',
@@ -218,6 +219,27 @@ const fakeWorkspace = {
         return { x: out.x, y: out.y, width: out.width, height: out.height }
     },
     activeWindow: null,
+    // One activity, as on most desktops. Windows carry its id (Window.activities; none is all).
+    activities: ['act-1'],
+    currentActivity: 'act-1',
+    // Set by buildRuntime: what Workspace.currentDesktopChanged and currentActivityChanged call.
+    shownChanged: null,
+    // The user switches to another desktop (a number), or to another activity.
+    _showDesktop(number) {
+        this.currentDesktop = this.desktops[number - 1]
+        this.shownChanged()
+    },
+    _showActivity(id) {
+        this.currentActivity = id
+        this.shownChanged()
+    },
+    // Set by buildRuntime: what Workspace.activitiesChanged calls.
+    activityListChanged: null,
+    // An activity is added or removed, or the activity service starts. Windows keep their ids.
+    _setActivities(...ids) {
+        this.activities = ids
+        this.activityListChanged()
+    },
     // Per screen: the custom (Meta+T) layout, and the quick-tile root KWin keeps internally.
     _customRoots: new Map(),
     _quickRoots: new Map(),
@@ -267,6 +289,8 @@ function makeWindow(fields) {
         maximizeMode: 0,
         maximizable: true,
         tile: null,
+        activities: fields.activity === 'all' ? [] : [fields.activity || fakeWorkspace.currentActivity],
+        minimized: false,
         move: false,
         resize: false,
         moveable: true,
@@ -315,6 +339,8 @@ function makeWindow(fields) {
         get activeChanged() { return this._signal('activeChanged') },
         get desktopsChanged() { return this._signal('desktopsChanged') },
         get outputChanged() { return this._signal('outputChanged') },
+        get activitiesChanged() { return this._signal('activitiesChanged') },
+        get minimizedChanged() { return this._signal('minimizedChanged') },
         get desktopFileNameChanged() { return this._signal('desktopFileNameChanged') },
         // KWin moves the frame first, then reports the new monitor.
         _moveToOutput(output, rect) {
@@ -322,11 +348,20 @@ function makeWindow(fields) {
             this._setFrame(rect)
             this._emit('outputChanged')
         },
+        _minimize(minimized) {
+            this.minimized = minimized
+            this._emit('minimizedChanged')
+        },
         // The user sends the window to another desktop (a number), or to all desktops ('all').
         _moveToDesktop(desktop) {
             this.onAllDesktops = desktop === 'all'
             this.desktops = desktop === 'all' ? [] : [fakeWorkspace.desktops[desktop - 1]]
             this._emit('desktopsChanged')
+        },
+        // The user sends the window to other activities; none is all of them.
+        _moveToActivity(...ids) {
+            this.activities = ids
+            this._emit('activitiesChanged')
         },
         get output() { return this._output },
         get captionChanged() { return this._signal('captionChanged') },
@@ -532,9 +567,12 @@ function makeWindow(fields) {
 
 // `rules`: the user's kwinrulesrc as QSettings reads it ({ 'rules': 'id', 'id/wmclass': ... }),
 // or null for no rules file.
-function buildRuntime(initialBlob = '{}', config = {}, rules = null) {
+function buildRuntime(initialBlob = '{}', config = {}, rules = null, kwinrc = null) {
     fakeKWin.config = config
     fakeWorkspace.activeWindow = null
+    fakeWorkspace.currentDesktop = fakeWorkspace.desktops[0]
+    fakeWorkspace.activities = ['act-1']
+    fakeWorkspace.currentActivity = 'act-1'
     fakeWorkspace._customRoots = new Map()
     fakeWorkspace._quickRoots = new Map()
     const rulesFiles = []
@@ -558,22 +596,23 @@ function buildRuntime(initialBlob = '{}', config = {}, rules = null) {
                 }
                 return timer
             }
-            assert.match(source, /^import QtCore; Settings \{ location: "file:\/\/\/sandbox\/kwinrulesrc" \}$/)
+            const [, name] = source.match(/^import QtCore; Settings \{ location: "file:\/\/\/sandbox\/(kwinrulesrc|kwinrc)" \}$/)
+            const content = name === 'kwinrc' ? kwinrc : rules
             // QSettings splits a value at commas; QML hands the list over as a sequence object.
             const read = (key) => {
-                const v = rules[key]
+                const v = content[key]
                 if (typeof v !== 'string' || v.indexOf(',') === -1) return v
                 const items = v.split(',').map((x) => x.trim())
                 return Object.assign(Object.create({}), items, { length: items.length })
             }
-            const file = { destroyed: false, value: (key, fallback) => (key in rules ? read(key) : fallback), destroy() { this.destroyed = true } }
+            const file = { destroyed: false, value: (key, fallback) => (key in content ? read(key) : fallback), destroy() { this.destroyed = true } }
             rulesFiles.push(file)
             return file
         }
     }
     const StandardPaths = {
         GenericConfigLocation: 13,
-        locate: (location, name) => (location === 13 && name === 'kwinrulesrc' && rules ? 'file:///sandbox/kwinrulesrc' : '')
+        locate: (location, name) => (location === 13 && { kwinrulesrc: rules, kwinrc }[name] ? 'file:///sandbox/' + name : '')
     }
 
     const Workspace = fakeWorkspace
@@ -601,6 +640,7 @@ function buildRuntime(initialBlob = '{}', config = {}, rules = null) {
         var restoreTiles = true;
         var restoreMaximizedTile = true;
         var perDesktop = false;
+        var perActivity = true;
         var storeKey = 'windowgeometryrestore_windows';
         var defaultExcluded = '';
         var excluded = Engine.parseList('');
@@ -638,6 +678,8 @@ function buildRuntime(initialBlob = '{}', config = {}, rules = null) {
     }
 
     fakeWorkspace.removed = runtime.handleRemoved
+    fakeWorkspace.activityListChanged = () => runtime.onActivityListChanged && runtime.onActivityListChanged()
+    fakeWorkspace.shownChanged = () => runtime.onShownChanged && runtime.onShownChanged()
     runtime.startup()
     return runtime
 }
@@ -645,7 +687,7 @@ function buildRuntime(initialBlob = '{}', config = {}, rules = null) {
 // Moves the script's clock forward; the timer still only runs on rt.tick().
 const advanceClock = (runtime, ms) => runtime.setNow(runtime.nowRef() + ms)
 // The runtime group of an app on one desktop (desktop numbers as in makeWindow, or 'all').
-const groupOf = (rt, cls, desktop = 1) => rt.liveRef()[cls + '\n' + (desktop === 'all' ? '*' : 'desk-uuid-' + desktop)]
+const groupOf = (rt, cls, desktop = 1) => rt.liveRef()[cls + '\n' + (desktop === 'all' ? '*' : 'desk-uuid-' + desktop) + '\n*']
 
 test('single-window app (chrome PWA): close, relaunch, geometry restored', () => {
     const rt = buildRuntime()
@@ -5624,6 +5666,18 @@ function reopenedWaiting(rt) {
     return { w, entry: rt.trackedRef()[w.internalId], left: quickRootOf(outputs[0]).tiles[0] }
 }
 
+test('reopened maximized over a quick tile, its desktop hidden and shown before its deadline: maximized all the same', () => {
+    const rt = buildRuntime()
+    const { w } = reopenedWaiting(rt)
+    fakeWorkspace._showDesktop(2)
+    rt.flushLater()
+    fakeWorkspace._showDesktop(1)
+    rt.flushLater()
+    advanceClock(rt, Engine.MAXIMIZE_TILE_WAIT_MS + Engine.TICK_MS)
+    rt.tick()
+    assert.equal(w.maximizeMode, 3)
+})
+
 test('reopened maximized over a quick tile, never activated in time: maximized as before, at the deadline', () => {
     const rt = buildRuntime()
     const { w, entry, left } = reopenedWaiting(rt)
@@ -6354,4 +6408,788 @@ test('unload: a window whose save fails is still disconnected (KWin keeps an unl
     }
     assert.equal(left._connected('absoluteGeometryChanged'), 0)
     assert.deepEqual(Object.keys(rt.trackedRef()), [])
+})
+
+// ---- restored while hidden -------------------------------------------------------------------
+// KWin suspends an app once its window is hidden (another desktop or activity, minimized): the
+// app never takes a size written then, not even once shown. A restore due then waits.
+
+// `One` (as `prepare` left it) and `Two` saved together, then `One` reopened at another size: its
+// title comes late, as `hide` has hidden it.
+function dueWhile(rt, hide, prepare = () => {}) {
+    const one = makeWindow({ cls: 'app', caption: 'One', x: 10, y: 10, width: 800, height: 600 })
+    const two = makeWindow({ cls: 'app', caption: 'Two', x: 900, y: 10, width: 700, height: 500 })
+    rt.trackWindow(one)
+    rt.trackWindow(two)
+    prepare(one)
+    closeAll(one, two)
+    const w = makeWindow({ cls: 'app', caption: 'Starting', x: 300, y: 300, width: 640, height: 480 })
+    rt.trackWindow(w)
+    assert.equal(w._geometryWrites, 0, 'precondition: waiting for the app\'s other window')
+    hide(w)
+    w.caption = 'One'
+    w._emit('captionChanged')
+    advanceClock(rt, Engine.RESTORE_TIMEOUT_MS + 1)
+    rt.tick()
+    return w
+}
+const otherDesktop = () => fakeWorkspace._showDesktop(2)
+
+test('a restore due while the window is on a hidden desktop waits until it is shown', () => {
+    const rt = buildRuntime()
+    const w = dueWhile(rt, otherDesktop)
+    assert.equal(w._geometryWrites, 0, 'hidden: left alone')
+    fakeWorkspace._showDesktop(3)
+    rt.flushLater()
+    assert.equal(w._geometryWrites, 0, 'still hidden')
+    advanceClock(rt, 60000)
+    fakeWorkspace._showDesktop(1)
+    rt.flushLater()
+    assert.deepEqual(frameOf(w), [10, 10, 800, 600])
+})
+
+test('a restore due while the window is on a hidden activity waits until it is shown', () => {
+    const rt = buildRuntime()
+    fakeWorkspace.activities = ['act-1', 'act-2']
+    const w = dueWhile(rt, () => fakeWorkspace._showActivity('act-2'))
+    assert.equal(w._geometryWrites, 0)
+    fakeWorkspace._showActivity('act-1')
+    rt.flushLater()
+    assert.deepEqual(frameOf(w), [10, 10, 800, 600])
+})
+
+test('a restore due while the window is minimized waits until it is shown', () => {
+    const rt = buildRuntime()
+    const w = dueWhile(rt, (one) => one._minimize(true))
+    assert.equal(w._geometryWrites, 0)
+    w._minimize(false)
+    rt.flushLater()
+    assert.deepEqual(frameOf(w), [10, 10, 800, 600])
+    w.emitClosed()
+    assert.equal(w._connected('minimizedChanged'), 0)
+})
+
+test('a window on all desktops and activities is never hidden by switching', () => {
+    const rt = buildRuntime()
+    const one = makeWindow({ cls: 'app', caption: 'One', x: 10, y: 10, width: 800, height: 600, desktop: 'all', activity: 'all' })
+    const two = makeWindow({ cls: 'app', caption: 'Two', x: 900, y: 10, width: 700, height: 500, desktop: 'all', activity: 'all' })
+    rt.trackWindow(one)
+    rt.trackWindow(two)
+    closeAll(one, two)
+    const w = makeWindow({ cls: 'app', caption: 'One', x: 300, y: 300, width: 640, height: 480, desktop: 'all', activity: 'all' })
+    rt.trackWindow(w)
+    fakeWorkspace._showActivity('act-2')
+    fakeWorkspace._showDesktop(2)
+    advanceClock(rt, Engine.RESTORE_TIMEOUT_MS + 1)
+    rt.tick()
+    assert.deepEqual(frameOf(w), [10, 10, 800, 600])
+})
+
+test('a window that opens hidden (a window rule) is restored at once', () => {
+    const rt = buildRuntime()
+    const a = makeWindow({ cls: 'app', caption: 'One', x: 10, y: 10, width: 800, height: 600, desktop: 2 })
+    rt.trackWindow(a)
+    a.emitClosed()
+    const w = makeWindow({ cls: 'app', caption: 'One', x: 300, y: 300, width: 640, height: 480, desktop: 2 })
+    rt.trackWindow(w)
+    assert.equal(fakeWorkspace.currentDesktop.x11DesktopNumber, 1, 'precondition: hidden')
+    assert.deepEqual(frameOf(w), [10, 10, 800, 600])
+})
+
+test('restored once shown: a maximized window', () => {
+    const rt = buildRuntime()
+    const w = dueWhile(rt, otherDesktop, (one) => one.setMaximize(true, true))
+    assert.equal(w.maximizeMode, 0)
+    fakeWorkspace._showDesktop(1)
+    rt.flushLater()
+    assert.equal(w.maximizeMode, 3)
+    const area = fakeWorkspace.clientArea(3, w)
+    assert.deepEqual(frameOf(w), [area.x, area.y, area.width, area.height])
+    assert.deepEqual(w._maxRestore, { x: 10, y: 10, width: 800, height: 600 })
+})
+
+test('restored once shown: a custom-tiled window', () => {
+    const rt = buildRuntime()
+    const layout = makeCustomRoot(outputs[0])
+    fakeWorkspace._customRoots.set(outputs[0], layout)
+    const w = dueWhile(rt, otherDesktop, (one) => one._tileTo(layout.tiles[1].tiles[0]))
+    assert.equal(w.tile, null)
+    fakeWorkspace._showDesktop(1)
+    rt.flushLater()
+    assert.equal(w.tile, layout.tiles[1].tiles[0])
+})
+
+test('restored once shown: a quick-tiled window, however late it is shown', () => {
+    const rt = buildRuntime()
+    const w = dueWhile(rt, otherDesktop, (one) => one._tileTo(quickRootOf(outputs[0]).tiles[0]))
+    advanceClock(rt, 25000)
+    rt.tick()
+    w._activate() // KWin activates it as it shows the desktop, before scripts hear of the switch
+    fakeWorkspace._showDesktop(1)
+    rt.flushLater()
+    assert.equal(w.tile, quickRootOf(outputs[0]).tiles[0])
+})
+
+test('a window the user drags as it is shown again is not restored', () => {
+    const rt = buildRuntime()
+    const w = dueWhile(rt, otherDesktop)
+    fakeWorkspace._showDesktop(1)
+    w.emitMoveResizeStarted()
+    w._setFrame({ x: 50, y: 60, width: 640, height: 480 })
+    rt.flushLater()
+    rt.tick()
+    assert.equal(w._geometryWrites, 0)
+    assert.deepEqual(frameOf(w), [50, 60, 640, 480])
+})
+
+test('hidden again before the event loop turned: still waiting, restored the next time', () => {
+    const rt = buildRuntime()
+    const w = dueWhile(rt, otherDesktop)
+    fakeWorkspace._showDesktop(1)
+    fakeWorkspace._showDesktop(2)
+    rt.flushLater()
+    assert.equal(w._geometryWrites, 0)
+    fakeWorkspace._showDesktop(1)
+    rt.flushLater()
+    assert.deepEqual(frameOf(w), [10, 10, 800, 600])
+})
+
+test('a window closed, or still open at a logout, while its restore waits keeps the layout it waited for', () => {
+    for (const end of [(rt, w) => w.emitClosed(), (rt) => rt.shutdown()]) {
+        const rt = buildRuntime()
+        const w = dueWhile(rt, otherDesktop, (one) => one.setMaximize(true, true))
+        end(rt, w)
+        const saves = savedApp(rt, 'app').w
+        assert.deepEqual(saves.map((s) => [s.c, s.x, s.y, s.w, s.h, s.max]), [['One', 10, 10, 800, 600, 3]])
+        assert.equal(w._connected('minimizedChanged'), 0)
+    }
+})
+
+test('a window sent to another desktop while its restore waits is not restored, and saved where it is', () => {
+    const rt = buildRuntime()
+    const w = dueWhile(rt, otherDesktop)
+    w._moveToDesktop(2)
+    fakeWorkspace._showDesktop(1)
+    fakeWorkspace._showDesktop(2)
+    rt.flushLater()
+    assert.equal(w._geometryWrites, 0)
+    w.emitClosed()
+    assert.deepEqual(savedApp(rt, 'app').d['desk-uuid-2'].w.map((s) => [s.x, s.y, s.w]), [[300, 300, 640]])
+})
+
+test('a window renamed to another app while its restore waits does not get the old app\'s layout', () => {
+    const rt = buildRuntime()
+    const w = dueWhile(rt, otherDesktop)
+    w.desktopFileName = 'other.app'
+    w._emit('desktopFileNameChanged')
+    fakeWorkspace._showDesktop(1)
+    rt.flushLater()
+    assert.equal(w._geometryWrites, 0)
+})
+
+test('a late title matching a hidden window: waits too, and a rename to another app then writes nothing', () => {
+    const rt = buildRuntime()
+    const one = makeWindow({ cls: 'app', caption: 'One', x: 10, y: 10, width: 800, height: 600 })
+    const two = makeWindow({ cls: 'app', caption: 'Two', x: 900, y: 10, width: 700, height: 500 })
+    rt.trackWindow(one)
+    rt.trackWindow(two)
+    closeAll(one, two)
+    const w = makeWindow({ cls: 'app', caption: 'Loading', x: 300, y: 300, width: 800, height: 600 })
+    rt.trackWindow(w)
+    otherDesktop()
+    w.caption = 'One'
+    w._emit('captionChanged')
+    rt.flushLater()
+    assert.ok(rt.getLogs().some((l) => l.includes('the window is hidden')), 'precondition: matched by its title while hidden')
+    assert.equal(w._geometryWrites, 0)
+    w.desktopFileName = 'other.app'
+    w._emit('desktopFileNameChanged')
+    rt.flushLater()
+    assert.equal(w._geometryWrites, 0, 'nothing to undo: the old app\'s restore never touched it')
+})
+
+test('the timer stops while a restore waits for its window to be shown', () => {
+    const rt = buildRuntime()
+    dueWhile(rt, otherDesktop)
+    rt.tick()
+    assert.equal(rt.tickRef().running, false)
+})
+
+test('a window hidden while it waits for focus to go into its quick tile gets its time once shown', () => {
+    for (const [late, tiled] of [[0, true], [Engine.RESTORE_TIMEOUT_MS + 1, false]]) {
+        const rt = buildRuntime()
+        saveTiled(rt, 'doc', makeQuickRoot(outputs[0]).tiles[0])
+        const w = reopen(rt, 'doc')
+        assert.equal(w.tile, null, 'precondition: waiting for focus')
+        otherDesktop()
+        rt.flushLater()
+        advanceClock(rt, 25000)
+        fakeWorkspace._showDesktop(1)
+        rt.flushLater()
+        advanceClock(rt, late)
+        w._activate()
+        assert.equal(w.tile, tiled ? quickRootOf(outputs[0]).tiles[0] : null, late + ' ms after it is shown')
+    }
+})
+
+test('a window minimized while it waits for focus to go into its quick tile gets its time once brought back', () => {
+    for (const [late, tiled] of [[0, true], [Engine.RESTORE_TIMEOUT_MS + 1, false]]) {
+        const rt = buildRuntime()
+        saveTiled(rt, 'doc', makeQuickRoot(outputs[0]).tiles[0])
+        const w = reopen(rt, 'doc')
+        w._minimize(true)
+        rt.flushLater()
+        otherDesktop()
+        rt.flushLater()
+        fakeWorkspace._showDesktop(1)
+        rt.flushLater()
+        advanceClock(rt, 25000)
+        w._minimize(false)
+        rt.flushLater()
+        advanceClock(rt, late)
+        w._activate()
+        assert.equal(w.tile, tiled ? quickRootOf(outputs[0]).tiles[0] : null, late + ' ms after it is back')
+    }
+})
+
+test('a window that opens minimized gets its time for focus and its quick tile once brought back', () => {
+    for (const [late, tiled] of [[0, true], [Engine.RESTORE_TIMEOUT_MS + 1, false]]) {
+        const rt = buildRuntime()
+        saveTiled(rt, 'doc', makeQuickRoot(outputs[0]).tiles[0])
+        const w = makeWindow({ cls: 'doc', caption: 'Doc', x: 40, y: 40, width: 960, height: 1080 })
+        w.minimized = true
+        rt.trackWindow(w)
+        rt.flushLater()
+        advanceClock(rt, 60000)
+        w._minimize(false)
+        rt.flushLater()
+        advanceClock(rt, late)
+        w._activate()
+        assert.equal(w.tile, tiled ? quickRootOf(outputs[0]).tiles[0] : null, late + ' ms after it is back')
+    }
+})
+
+test('a window hidden after its time for focus ran out does not get it back', () => {
+    const rt = buildRuntime()
+    saveTiled(rt, 'doc', makeQuickRoot(outputs[0]).tiles[0])
+    const w = reopen(rt, 'doc')
+    advanceClock(rt, Engine.RESTORE_TIMEOUT_MS + 1)
+    otherDesktop()
+    rt.flushLater()
+    fakeWorkspace._showDesktop(1)
+    rt.flushLater()
+    w._activate()
+    assert.equal(w.tile, null)
+})
+
+test('a window KWin activates as it shows its desktop goes into its quick tile, however late', () => {
+    const rt = buildRuntime()
+    saveTiled(rt, 'doc', makeQuickRoot(outputs[0]).tiles[0])
+    const w = reopen(rt, 'doc')
+    otherDesktop()
+    rt.flushLater()
+    advanceClock(rt, 25000)
+    w._activate() // before scripts hear of the switch
+    fakeWorkspace._showDesktop(1)
+    rt.flushLater()
+    assert.equal(w.tile, quickRootOf(outputs[0]).tiles[0])
+})
+
+// ---- activities ------------------------------------------------------------------------------
+// An app's windows on each activity are a group of their own, as on each desktop. Tiles and
+// monitors are the same on every activity, so a window sent to another keeps its place.
+
+// Two activities, `act-1` shown. Set after buildRuntime, which starts with one.
+function withActivities(blob = '{}', config = {}) {
+    const rt = buildRuntime(blob, { perDesktop: false, ...config })
+    fakeWorkspace.activities = ['act-1', 'act-2']
+    return rt
+}
+const at = (x, fields = {}) => ({ cls: 'app', caption: 'Doc', x, y: x, width: 800, height: 600, ...fields })
+const opened = (rt, fields) => {
+    const w = makeWindow(fields)
+    rt.trackWindow(w)
+    return w
+}
+const appGroups = (rt) => Object.values(rt.liveRef()).filter((g) => g.cls === 'app')
+
+test('an app open on one activity is restored on another', () => {
+    const rt = withActivities()
+    opened(rt, at(10)).emitClosed()
+    opened(rt, at(300, { caption: 'Other' }))
+    fakeWorkspace._showActivity('act-2')
+    const w = opened(rt, at(500))
+    assert.deepEqual(frameOf(w), [10, 10, 800, 600])
+})
+
+test('a close on one activity is saved while the app is open on another', () => {
+    const rt = withActivities()
+    opened(rt, at(10, { caption: 'One' }))
+    const two = opened(rt, at(300, { caption: 'Two', activity: 'act-2' }))
+    two._setFrame({ x: 420, y: 330, width: 700, height: 500 })
+    two.emitClosed()
+    advanceClock(rt, 5000)
+    rt.tick()
+    assert.deepEqual(savedApp(rt, 'app').w.map((s) => [s.c, s.x]), [['Two', 420]])
+})
+
+test('a logout saves the app\'s windows on every activity', () => {
+    const rt = withActivities('{}', { perActivity: false }) // one layout for both
+    opened(rt, at(10, { caption: 'One' }))
+    opened(rt, at(300, { caption: 'Two', activity: 'act-2' }))
+    opened(rt, at(400, { caption: 'Everywhere', activity: 'all' }))
+    rt.shutdown()
+    assert.deepEqual(savedApp(rt, 'app').w.map((s) => s.c).sort(), ['Everywhere', 'One', 'Two'])
+})
+
+test('one activity: windows opened before and after the activity service are one app', () => {
+    const rt = buildRuntime()
+    opened(rt, at(10)).emitClosed()
+    opened(rt, at(300, { caption: 'Early', activity: 'all' }))
+    const later = opened(rt, at(500, { caption: 'Doc' }))
+    assert.equal(appGroups(rt).length, 1)
+    assert.equal(later._geometryWrites, 0, 'a window of a running app')
+})
+
+test('a window on several or all of the activities is in a group of its own', () => {
+    const rt = withActivities()
+    fakeWorkspace.activities = ['act-1', 'act-2', 'act-3']
+    const w = opened(rt, at(10))
+    opened(rt, at(20, { activity: 'all' }))
+    assert.equal(appGroups(rt).length, 2)
+    w._moveToActivity('act-1', 'act-2')
+    assert.equal(appGroups(rt).length, 1)
+})
+
+test('the only window sent to another activity leaves the app not running on the first', () => {
+    const rt = withActivities()
+    opened(rt, at(10)).emitClosed()
+    const w = opened(rt, at(300))
+    assert.deepEqual(frameOf(w), [10, 10, 800, 600], 'precondition: restored')
+    w._moveToActivity('act-2')
+    assert.deepEqual(frameOf(w), [10, 10, 800, 600], 'not moved')
+    assert.deepEqual(frameOf(opened(rt, at(500))), [10, 10, 800, 600])
+    assert.equal(rt.trackedRef()[w.internalId].label, 'app (desktop 1, activity act-2)')
+})
+
+test('a window sent to another activity before its restore is not restored', () => {
+    const rt = withActivities()
+    const one = opened(rt, at(10, { caption: 'One' }))
+    const two = opened(rt, at(900, { caption: 'Two', width: 700 }))
+    closeAll(one, two)
+    const w = opened(rt, at(300, { caption: 'Starting', width: 640 }))
+    w._moveToActivity('act-2')
+    w.caption = 'One'
+    w._emit('captionChanged')
+    advanceClock(rt, Engine.RESTORE_TIMEOUT_MS + 1)
+    rt.tick()
+    assert.equal(w._geometryWrites, 0)
+})
+
+test('a window maximized from a tile and sent to another activity goes back into its tile', () => {
+    const rt = withActivities()
+    const { w, left } = tiledLeft(rt)
+    w.setMaximize(true, true)
+    rt.flushLater()
+    w._moveToActivity('act-2')
+    rt.flushLater()
+    w.setMaximize(false, false)
+    rt.flushLater()
+    assert.equal(w.tile, left)
+})
+
+test('a window waiting for its quick tile and sent to another activity still gets it', () => {
+    const rt = withActivities()
+    saveTiled(rt, 'doc', makeQuickRoot(outputs[0]).tiles[0])
+    const w = reopen(rt, 'doc')
+    assert.equal(w.tile, null, 'precondition: waiting for focus')
+    w._moveToActivity('act-2')
+    w._activate()
+    assert.equal(w.tile, quickRootOf(outputs[0]).tiles[0])
+})
+
+test('a window waiting for its quick tile and sent to a hidden activity gets its time once that is shown', () => {
+    const rt = withActivities()
+    saveTiled(rt, 'doc', makeQuickRoot(outputs[0]).tiles[0])
+    const w = reopen(rt, 'doc')
+    advanceClock(rt, 2000)
+    w._moveToActivity('act-2')
+    rt.flushLater()
+    advanceClock(rt, 15000)
+    fakeWorkspace._showActivity('act-2')
+    rt.flushLater()
+    w._activate()
+    assert.equal(w.tile, quickRootOf(outputs[0]).tiles[0])
+})
+
+test('a change of activities that leaves the window where it was leaves its restore alone', () => {
+    const rt = withActivities()
+    const one = opened(rt, at(10, { caption: 'One' }))
+    const two = opened(rt, at(900, { caption: 'Two', width: 700 }))
+    closeAll(one, two)
+    const w = opened(rt, at(300, { caption: 'One', width: 640 }))
+    w._emit('activitiesChanged')
+    fakeWorkspace._setActivities('act-1', 'act-2', 'act-3')
+    advanceClock(rt, Engine.RESTORE_TIMEOUT_MS + 1)
+    rt.tick()
+    assert.deepEqual(frameOf(w), [10, 10, 800, 600])
+})
+
+test('a window waiting to be shown and sent to the activity shown is restored', () => {
+    const rt = withActivities()
+    const w = dueWhile(rt, () => fakeWorkspace._showActivity('act-2'))
+    rt.flushLater()
+    assert.equal(w._geometryWrites, 0, 'precondition: waiting')
+    w._moveToActivity('act-2')
+    rt.flushLater()
+    assert.deepEqual(frameOf(w), [10, 10, 800, 600])
+})
+
+test('an activity added while windows are open regroups them without placing them', () => {
+    const rt = buildRuntime()
+    opened(rt, at(10)).emitClosed()
+    const one = opened(rt, at(10))
+    const early = opened(rt, at(300, { activity: 'all' }))
+    assert.equal(appGroups(rt).length, 1, 'precondition: one app')
+    const writes = [one._geometryWrites, early._geometryWrites]
+    fakeWorkspace._setActivities('act-1', 'act-2')
+    rt.flushLater()
+    assert.equal(appGroups(rt).length, 2)
+    assert.deepEqual([one._geometryWrites, early._geometryWrites], writes)
+    fakeWorkspace._setActivities('act-1')
+    assert.equal(appGroups(rt).length, 1)
+})
+
+test('a startup prompt on one activity doesn\'t hand over to a window on another', () => {
+    for (const [activity, undone] of [['act-1', true], ['act-2', false]]) {
+        const rt = withActivities()
+        opened(rt, at(10, { caption: 'Main' })).emitClosed()
+        advanceClock(rt, 60000)
+        const splash = opened(rt, at(10, { caption: 'Splash' }))
+        splash.pid = 7
+        splash.emitClosed()
+        assert.equal(savedApp(rt, 'app').w[0].c, 'Splash', 'precondition: saved')
+        const main = makeWindow(at(500, { caption: 'Main', activity }))
+        main.pid = 7
+        rt.trackWindow(main)
+        assert.equal(rt.getLogs().some((l) => l.includes('handed over')), undone, activity)
+    }
+})
+
+test('a window sent to an activity makes the app run there', () => {
+    const rt = withActivities()
+    opened(rt, at(10)).emitClosed()
+    const w = opened(rt, at(300, { caption: 'Other' }))
+    w._moveToActivity('act-2')
+    assert.equal(opened(rt, at(500, { activity: 'act-2' }))._geometryWrites, 0)
+})
+
+test('a startup prompt the user sent to another activity is not one that handed over', () => {
+    const rt = withActivities()
+    opened(rt, at(10, { caption: 'Main' })).emitClosed()
+    advanceClock(rt, 60000)
+    const splash = opened(rt, at(40, { caption: 'Splash', desktop: 2 }))
+    splash.pid = 7
+    splash._moveToActivity('act-2')
+    splash.emitClosed()
+    const main = makeWindow(at(500, { caption: 'Main', activity: 'act-2', desktop: 2 }))
+    main.pid = 7
+    rt.trackWindow(main)
+    assert.equal(rt.getLogs().some((l) => l.includes('handed over')), false)
+})
+
+test('a window on a fallback screen still goes to its own once sent to another activity, not to another desktop', () => {
+    const left = makeOutput('DP-1', 'SER-1', 0, 0, 1920, 1080)
+    const right = makeOutput('HDMI-A-1', 'SER-2', 1920, 0, 1920, 1080)
+    for (const [send, x] of [[(w) => w._moveToActivity('act-2'), 2000], [(w) => w._moveToDesktop(2), 80]]) {
+        withScreens([left, right], (setScreens) => {
+            const rt = withActivities()
+            const saved = makeWindow(at(2000, { y: 100 }))
+            saved._output = right
+            rt.trackWindow(saved)
+            saved.emitClosed()
+            setScreens([left])
+            const w = makeWindow(at(500))
+            w._output = left
+            rt.trackWindow(w)
+            assert.equal(w.x, 80, 'precondition: on the fallback screen')
+            send(w)
+            setScreens([left, right])
+            rt.reapplyProvisional()
+            assert.equal(w.x, x)
+        })
+    }
+})
+
+test('a window renamed while it waits for its old app\'s quick tile does not go into it', () => {
+    const rt = buildRuntime()
+    opened(rt, at(70, { cls: 'other.app' })).emitClosed()
+    saveTiled(rt, 'doc', makeQuickRoot(outputs[0]).tiles[0])
+    const w = reopen(rt, 'doc')
+    w.desktopFileName = 'other.app'
+    w._emit('desktopFileNameChanged')
+    rt.flushLater()
+    w._activate()
+    assert.equal(w.tile, null)
+    assert.deepEqual(frameOf(w), [70, 70, 800, 600], 'restored as the new app')
+})
+
+test('activity changes are let go of with the window', () => {
+    const rt = withActivities()
+    const w = opened(rt, at(10))
+    assert.equal(w._connected('activitiesChanged'), 1)
+    w.emitClosed()
+    assert.equal(w._connected('activitiesChanged'), 0)
+})
+
+// ---- layouts kept per activity (perActivity, on by default) ------------------------------------
+const UUIDS = ['3f2504e0-4f89-41d3-9a0c-0305e82c3301', '9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d']
+const twoActivities = (blob, config) => {
+    const rt = withActivities(blob, config)
+    fakeWorkspace.activities = UUIDS
+    fakeWorkspace._showActivity(UUIDS[0])
+    return rt
+}
+const keysOf = (rt, cls = 'app') => Object.keys(savedApp(rt, cls).d).sort()
+const FAR = { x: 900, y: 350, width: 700, height: 500 }
+
+test('per activity: closed on one, later on the other, each reopens in its own place', () => {
+    const rt = twoActivities()
+    const one = opened(rt, at(10, { activity: UUIDS[0] }))
+    const two = opened(rt, at(10, { ...FAR, activity: UUIDS[1] }))
+    two._setFrame(FAR)
+    two.emitClosed()
+    advanceClock(rt, 60000)
+    one.emitClosed()
+    assert.deepEqual(frameOf(opened(rt, at(300, { activity: UUIDS[1] }))), [900, 350, 700, 500])
+    assert.deepEqual(frameOf(opened(rt, at(300, { activity: UUIDS[0] }))), [10, 10, 800, 600])
+})
+
+test('per activity: alike windows saved at a logout each come back in their own place, whichever opens first', () => {
+    let rt = twoActivities()
+    opened(rt, at(10, { activity: UUIDS[0] }))
+    opened(rt, at(700, { activity: UUIDS[1] }))
+    rt.shutdown()
+    rt = twoActivities(rt.blobRef())
+    assert.equal(opened(rt, at(300, { activity: UUIDS[1] })).x, 700)
+    assert.equal(opened(rt, at(300, { activity: UUIDS[0] })).x, 10)
+})
+
+test('per activity: an activity without a layout borrows the latest, and its close leaves the shared one alone', () => {
+    const saves = [{ c: 'Doc', x: 100, y: 50, w: 900, h: 700, o: null }]
+    const rt = twoActivities(JSON.stringify({ version: 2, apps: { app: { t: 1000000000, w: saves, d: { shared: { t: 1000000000, w: saves } } } } }))
+    const w = opened(rt, at(300, { activity: UUIDS[1] }))
+    assert.deepEqual(frameOf(w), [100, 50, 900, 700])
+    advanceClock(rt, 60000)
+    w._setFrame(FAR)
+    w.emitClosed()
+    const d = savedApp(rt, 'app').d
+    assert.deepEqual(Object.keys(d).filter((k) => k.includes('@')), ['shared@' + UUIDS[1].slice(0, 23)])
+    assert.equal(d.shared.w[0].x, 100)
+})
+
+test('per activity: an app 1.4.0 kept under its class still restores once from that', () => {
+    for (const perDesktop of [false, true]) {
+        const saves = [{ c: 'WhatsApp', x: 100, y: 50, w: 900, h: 700, o: null }]
+        const rt = twoActivities(JSON.stringify({ version: 2, apps: { [CHROME]: { t: 1000000000, w: saves, d: { 'desk-uuid-1': { t: 1000000000, w: saves } } } } }), { perDesktop })
+        const w = makeWindow(at(300, { cls: CHROME, caption: 'WhatsApp', activity: UUIDS[1] }))
+        w.desktopFileName = WHATSAPP
+        rt.trackWindow(w)
+        assert.deepEqual(frameOf(w), [100, 50, 900, 700])
+    }
+})
+
+test('per activity: the shared layout is still the all-activities windows\' own after a login', () => {
+    let rt = twoActivities()
+    const all = opened(rt, at(10, { activity: 'all' }))
+    all.emitClosed()
+    advanceClock(rt, 60000)
+    opened(rt, at(700, { activity: UUIDS[1] })).emitClosed()
+    rt = twoActivities(rt.blobRef())
+    assert.equal(opened(rt, at(300, { activity: 'all' })).x, 10)
+})
+
+test('per activity off: an app comes back as it was last left, on any activity', () => {
+    const rt = twoActivities('{}', { perActivity: false })
+    opened(rt, at(10, { activity: UUIDS[0] })).emitClosed()
+    advanceClock(rt, 60000)
+    const two = opened(rt, at(300, { activity: UUIDS[1] }))
+    assert.equal(two.x, 10)
+    two._setFrame(FAR)
+    two.emitClosed()
+    assert.deepEqual(keysOf(rt), ['shared'])
+    assert.equal(opened(rt, at(300, { activity: UUIDS[0] })).x, 900)
+})
+
+test('per activity switched off: the latest layout, from any activity, is the shared one', () => {
+    let rt = twoActivities()
+    opened(rt, at(10, { activity: 'all' })).emitClosed()
+    advanceClock(rt, 60000)
+    const two = opened(rt, at(10, { activity: UUIDS[1] }))
+    two._setFrame(FAR)
+    two.emitClosed()
+    rt = twoActivities(rt.blobRef(), { perActivity: false })
+    assert.equal(opened(rt, at(300, { activity: UUIDS[0] })).x, 900)
+})
+
+test('one activity: the saved keys are the ones of earlier versions', () => {
+    for (const [perDesktop, key] of [[false, 'shared'], [true, 'desk-uuid-1']]) {
+        const rt = buildRuntime('{}', { perDesktop })
+        opened(rt, at(10)).emitClosed()
+        assert.deepEqual(keysOf(rt), [key])
+    }
+})
+
+test('per desktop and per activity: a layout for each, kept across a login', () => {
+    let rt = twoActivities('{}', { perDesktop: true })
+    const places = [[1, 0, 10], [1, 1, 110], [2, 0, 210], [2, 1, 310]]
+    for (const [desktop, n, x] of places) opened(rt, at(x, { desktop, activity: UUIDS[n] }))
+    rt.shutdown()
+    assert.equal(keysOf(rt).length, 4)
+    rt = twoActivities(rt.blobRef(), { perDesktop: true })
+    assert.ok(rt.getLogs().some((l) => l.includes('loaded 4 saved window(s)')))
+    for (const [desktop, n, x] of places.reverse()) assert.equal(opened(rt, at(500, { desktop, activity: UUIDS[n] })).x, x)
+})
+
+test('per desktop and per activity, upgraded: each desktop\'s own layout is borrowed, not the latest from another', () => {
+    const layout = (x, t) => ({ t, w: [{ c: 'Doc', x, y: 50, w: 900, h: 700, o: null }] })
+    const blob = JSON.stringify({ version: 2, apps: { app: { ...layout(700, 1000000000),
+        d: { 'desk-uuid-1': layout(100, 999000000), 'desk-uuid-2': layout(700, 1000000000) } } } })
+    for (const [desktop, x] of [[1, 100], [2, 700], [3, 700]]) {
+        const rt = twoActivities(blob, { perDesktop: true })
+        const w = opened(rt, at(300, { desktop, activity: UUIDS[0] }))
+        assert.equal(w.x, x, 'desktop ' + desktop)
+        advanceClock(rt, 60000)
+        w.emitClosed()
+        const d = savedApp(rt, 'app').d
+        assert.equal(d['desk-uuid-1'].w[0].x, 100, 'read only')
+        assert.equal(d['desk-uuid-2'].w[0].x, 700, 'read only')
+    }
+})
+
+test('per desktop and per activity: a new activity borrows the desktop\'s layout used last, from any activity', () => {
+    const rt = twoActivities('{}', { perDesktop: true })
+    fakeWorkspace.activities = [...UUIDS, 'act-3']
+    opened(rt, at(10, { activity: 'all' })).emitClosed()
+    advanceClock(rt, 60000)
+    const two = opened(rt, at(300, { activity: UUIDS[1] })) // borrows the first's place
+    two._setFrame({ x: 700, y: 700, width: 800, height: 600 })
+    two.emitClosed()
+    advanceClock(rt, 60000)
+    const elsewhere = opened(rt, at(10, { desktop: 2, activity: UUIDS[0] }))
+    elsewhere._setFrame(FAR)
+    elsewhere.emitClosed()
+    assert.equal(opened(rt, at(300, { activity: 'act-3' })).x, 700)
+})
+
+test('the windows loaded are counted per activity too', () => {
+    let rt = twoActivities()
+    opened(rt, at(10, { activity: UUIDS[0] }))
+    opened(rt, at(700, { activity: UUIDS[1] }))
+    rt.shutdown()
+    rt = twoActivities(rt.blobRef())
+    assert.ok(rt.getLogs().some((l) => l.includes('loaded 2 saved window(s)')), rt.getLogs()[0])
+})
+
+// ---- KWin's window placement set to Maximized --------------------------------------------------
+// KWin maximizes every new window then, as if the app had asked for it.
+const PLACES_MAXIMIZED = { 'Windows/Placement': 'Maximizing' }
+// The app's window as KWin opens it, saved as `save` at its last close.
+function opensMaximized(save, { kwinrc = PLACES_MAXIMIZED, mode = 3, adopted = false } = {}) {
+    const blob = savedLayouts({ app: [{ c: 'Doc', x: 100, y: 50, w: 900, h: 700, o: null, ...save }] })
+    const rt = buildRuntime(blob, {}, null, kwinrc)
+    const w = makeWindow({ cls: 'app', caption: 'Doc', x: 0, y: 0, width: 1920, height: 1080 })
+    w.maximizeMode = mode
+    rt.trackWindow(w, adopted)
+    return { rt, w }
+}
+
+test('placed maximized by KWin: a window saved floating is restored', () => {
+    const { rt, w } = opensMaximized({})
+    assert.equal(w.maximizeMode, 0)
+    assert.deepEqual(frameOf(w), [100, 50, 900, 700])
+    assert.ok(rt.rulesFiles.length && rt.rulesFiles.every((f) => f.destroyed), 'KWin\'s config was read, then let go')
+})
+
+test('placed maximized by KWin: restored also when the app takes the un-maximize later (Wayland)', () => {
+    const blob = savedLayouts({ app: [{ c: 'Doc', x: 100, y: 50, w: 900, h: 700, o: null }] })
+    const rt = buildRuntime(blob, {}, null, PLACES_MAXIMIZED)
+    const w = makeWindow({ cls: 'app', caption: 'Doc', x: 0, y: 0, width: 1920, height: 1080 })
+    w.maximizeMode = 3
+    w._async = true
+    w._asyncMaximize = true
+    rt.trackWindow(w)
+    rt.tick()
+    assert.equal(w.maximizeMode, 3, 'precondition: not followed yet')
+    w._confirmPending()
+    w._commit()
+    rt.tick()
+    assert.equal(w.maximizeMode, 0)
+    assert.deepEqual(frameOf(w), [100, 50, 900, 700])
+})
+
+test('placed maximized by KWin: a tiled window goes back into its tile', () => {
+    const rt = buildRuntime('{}', {}, null, PLACES_MAXIMIZED)
+    const layout = makeCustomRoot(outputs[0])
+    fakeWorkspace._customRoots.set(outputs[0], layout)
+    saveTiled(rt, 'doc', layout.tiles[1].tiles[0])
+    const w = makeWindow({ cls: 'doc', caption: 'Doc', x: 0, y: 0, width: 1920, height: 1080 })
+    w.maximizeMode = 3
+    rt.trackWindow(w)
+    assert.equal(w.tile, layout.tiles[1].tiles[0])
+    assert.equal(w.maximizeMode, 0)
+})
+
+test('placed maximized by KWin: a window saved maximized stays so, with its normal size to return to', () => {
+    const { w } = opensMaximized({ max: 3 })
+    assert.equal(w.maximizeMode, 3)
+    assert.deepEqual(w._maxRestore, { x: 100, y: 50, width: 900, height: 700 })
+})
+
+test('opened maximized otherwise (by the app, with another placement or none set; one way; before the script): left so', () => {
+    for (const opening of [{ kwinrc: null }, { kwinrc: {} }, { kwinrc: { 'Windows/Placement': 'Centered' } }, { mode: 1 }, { adopted: true }]) {
+        const { w } = opensMaximized({}, opening)
+        assert.equal(w.maximizeMode, opening.mode || 3, JSON.stringify(opening))
+        assert.equal(w._geometryWrites, 0, JSON.stringify(opening))
+    }
+})
+
+test('placed maximized by KWin: one the user maximized again meanwhile stays maximized', () => {
+    // Two saved alike: the window waits for its restore.
+    const blob = savedLayouts({ app: [{ c: 'One', x: 100, y: 50, w: 900, h: 700, o: null }, { c: 'Two', x: 900, y: 50, w: 900, h: 700, o: null }] })
+    const rt = buildRuntime(blob, {}, null, PLACES_MAXIMIZED)
+    const w = makeWindow({ cls: 'app', caption: 'Loading', x: 0, y: 0, width: 1920, height: 1080 })
+    w.maximizeMode = 3
+    rt.trackWindow(w)
+    w.setMaximize(false, false)
+    w.setMaximize(true, true)
+    w.caption = 'One'
+    w._emit('captionChanged')
+    rt.flushLater()
+    advanceClock(rt, Engine.RESTORE_TIMEOUT_MS + 1)
+    rt.tick()
+    assert.equal(w.maximizeMode, 3)
+})
+
+test('placed maximized by KWin: renamed to an app with nothing saved, it is maximized again, as KWin opened it', () => {
+    const rt = buildRuntime(savedLayouts({ [CHROME]: [{ c: 'Google Chrome', x: 40, y: 40, w: 945, h: 693, o: null }] }), {}, null, PLACES_MAXIMIZED)
+    const app = makeWindow({ cls: CHROME, caption: 'Google Chrome', x: 0, y: 0, width: 1920, height: 1080 })
+    app.maximizeMode = 3
+    rt.trackWindow(app)
+    assert.equal(app.maximizeMode, 0, 'precondition: restored as the browser')
+    renameTo(app, 'com.google.Chrome.chrome-wah-new', 'New web app')
+    assert.equal(app.maximizeMode, 3)
+})
+
+test('placed maximized by KWin: renamed to an app saved floating, it is restored as that app', () => {
+    const rt = buildRuntime(savedLayouts({
+        [CHROME]: [{ c: 'Google Chrome', x: 40, y: 40, w: 945, h: 693, o: null }],
+        [WHATSAPP]: [{ c: 'WhatsApp', x: 300, y: 200, w: 900, h: 700, o: null }]
+    }), {}, null, PLACES_MAXIMIZED)
+    const app = makeWindow({ cls: CHROME, caption: 'Google Chrome', x: 0, y: 0, width: 1920, height: 1080 })
+    app.maximizeMode = 3
+    rt.trackWindow(app)
+    renameTo(app, WHATSAPP, 'WhatsApp')
+    assert.equal(app.maximizeMode, 0)
+    assert.deepEqual(frameOf(app), [300, 200, 900, 700])
 })
