@@ -1558,7 +1558,7 @@ Item {
         // A save after all (its title or size changed): the app's window.
         if (match) {
             entry.dialog = null
-            if (others) match.decided = Engine.isDecided(session.saves, taken, match, liveWindow, others)
+            if (others) match.decided = Engine.isDecided(session.saves, taken, match, liveWindow, others, liveWindow.caption !== entry.openingCaption)
         }
         return match
     }

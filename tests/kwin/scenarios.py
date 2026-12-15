@@ -835,22 +835,53 @@ def s_save_never_filled_two_monitors():
         sb.wait(in_tile, 3, "the window in its tile on monitor 2")
 
 
-def s_save_never_filled_one_monitor():
-    """Two browser windows of different sizes, one closed and the browser quit from the other at
-    once: it reopens only the last, at its size, titled "Mozilla Firefox" until its page loads. It
-    takes that window's save by its size at once, before its title."""
+def two_browser_windows(sb, app, first="Weather report — Mozilla Firefox"):
+    """Two windows of different sizes, closed together, "Release notes" last."""
+    a = sb.open_app(app, first)
+    sb.set_geometry(first, 100, 100, 900, 600)
+    last = sb.open_app(app, "Release notes — Mozilla Firefox")
+    sb.set_geometry("Release notes — Mozilla Firefox", 1000, 300, 800, 500)
+    a.close()
+    last.close()
+    check(len(sb.saved()["apps"][app]["w"]) == 2, "precondition: both saved")
+
+
+def s_reopened_at_last_closed_size():
+    """Both reopen at the size of the last one closed, titled "Mozilla Firefox" at first."""
     app = "org.example.firefox"
     with sandbox(outputs=1) as sb:
-        alone = sb.open_app(app, "Weather report — Mozilla Firefox")
-        sb.set_geometry("Weather report — Mozilla Firefox", 100, 100, 900, 600)
-        last = sb.open_app(app, "Release notes — Mozilla Firefox")
-        sb.set_geometry("Release notes — Mozilla Firefox", 1000, 300, 800, 500)
-        alone.close()
-        last.close()
-        check(len(sb.saved()["apps"][app]["w"]) == 2, "precondition: both saved: %s" % sb.saved()["apps"][app])
-        sb.open_app(app, "Release notes — Mozilla Firefox", size=client_size((0, 0, 800, 500)),
-                    first_title="Mozilla Firefox", retitle_ms=5000, settle=0)
-        sb.wait(lambda: rect(sb.window("Mozilla Firefox")) == (1000, 300, 800, 500), 3, "the window at its save")
+        two_browser_windows(sb, app)
+        size = client_size((0, 0, 800, 500))
+        sb.open_app(app, "Weather report — Mozilla Firefox", size=size, first_title="Mozilla Firefox", settle=0.1)
+        sb.open_app(app, "Release notes — Mozilla Firefox", size=size, first_title="Mozilla Firefox")
+        sb.settle(11)
+        got = [rect(sb.window(t + " — Mozilla Firefox")) for t in ("Weather report", "Release notes")]
+        check(got == [(100, 100, 900, 600), (1000, 300, 800, 500)], "each in its own place: %s" % got)
+
+
+def s_one_reopened_at_the_others_size():
+    """Only the first one closed reopens, at the size of the last one closed."""
+    app = "org.example.firefox"
+    with sandbox(outputs=1) as sb:
+        two_browser_windows(sb, app)
+        sb.open_app(app, "Weather report — Mozilla Firefox", size=client_size((0, 0, 800, 500)), first_title="Mozilla Firefox")
+        sb.settle(11)
+        got = rect(sb.window("Weather report — Mozilla Firefox"))
+        check(got == (100, 100, 900, 600), "in its own place: %s" % (got,))
+
+
+def s_opening_title_of_a_save():
+    """A saved window has the title the browser opens with: the window reopened waits for its own
+    title, not taking that save, and is then placed at once."""
+    app = "org.example.firefox"
+    with sandbox(outputs=1) as sb:
+        two_browser_windows(sb, app, first="Mozilla Firefox")
+        sb.open_app(app, "Release notes — Mozilla Firefox", size=(1200, 800), first_title="Mozilla Firefox", settle=0)
+
+        def in_place():
+            w = sb.window("Release notes — Mozilla Firefox")
+            return w and rect(w) == (1000, 300, 800, 500)
+        sb.wait(in_place, 3, "the window in its own place")
 
 
 def s_tiled_sent_to_other_monitor():
@@ -2210,7 +2241,9 @@ SCENARIOS = [
     s_placed_maximized,
     s_app_opens_maximized_with_other_placement,
     s_save_never_filled_two_monitors,
-    s_save_never_filled_one_monitor,
+    s_reopened_at_last_closed_size,
+    s_one_reopened_at_the_others_size,
+    s_opening_title_of_a_save,
     s_tiled_sent_to_other_monitor,
     s_quick_tiled_window_on_unplugged_monitor,
     s_tiled_then_maximized,

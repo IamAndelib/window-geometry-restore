@@ -259,19 +259,21 @@ test('isBetterMatch: tier, then dims, then score, then the close rank', () => {
     assert.equal(engine.isBetterMatch({ tier: 1, dims: 2, score: 100, rank: 1 }, { tier: 1, dims: 2, score: 100, rank: 0 }), false)
 })
 
-test('isDecided: its title and size, the last save left, or a save by its title or size only it could take', () => {
+test('isDecided: its title and size, the last save left, or a save by its new title only it could take', () => {
     const saves = [save({ caption: 'Weather', width: 640 }), save({ caption: 'Notes', width: 960 })]
-    const decided = (w, { among = saves, taken = [], others = [] } = {}) =>
-        engine.isDecided(among, taken, engine.bestMatch(among, w, taken), w, others)
+    const decided = (w, { among = saves, taken = [], others = [], retitled = true } = {}) =>
+        engine.isDecided(among, taken, engine.bestMatch(among, w, taken), w, others, retitled)
     const weather = live({ caption: 'Weather', width: 1200 })
     assert.equal(decided(weather), true, 'its title')
-    assert.equal(decided(live({ caption: 'Firefox', width: 640 })), true, 'its size')
+    assert.equal(decided(weather, { retitled: false }), false, 'the title it opened with')
+    assert.equal(decided(live({ caption: 'Firefox', width: 640 })), false, 'its size alone')
     assert.equal(decided(live({ caption: 'Weather!', width: 1200 })), false, 'a title only alike')
     assert.equal(decided(live({ caption: 'Weather', width: 960 })), false, 'sized like the other save')
     assert.equal(decided(live({ caption: 'Weather', width: 960 }), { taken: [false, true] }), true, 'the last save left')
     assert.equal(decided(weather, { others: [live({ caption: 'Firefox', width: 640 })] }), false, 'another window has its size')
     assert.equal(decided(weather, { others: [live({ caption: 'Firefox', width: 1200 })] }), true)
-    assert.equal(decided(live({ caption: 'Weather', width: 640 }), { others: [live({ caption: 'Weather', width: 640 })] }), true, 'its title and size')
+    assert.equal(decided(live({ caption: 'Weather', width: 640 }), { others: [live({ caption: 'Weather', width: 640 })], retitled: false }), true,
+        'its title and size, even the one it opened with')
     const numbered = [save({ caption: 'Untitled 1', width: 640 }), save({ caption: 'Untitled 2', width: 960 })]
     assert.equal(decided(live({ caption: 'Untitled 1', width: 1200 }), { among: numbered }), false, 'titles alike but for digits')
     const splash = [save({ caption: 'Main', width: 640, framed: true }), save({ caption: 'Splash', framed: false })]

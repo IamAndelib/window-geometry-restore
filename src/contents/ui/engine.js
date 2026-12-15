@@ -335,18 +335,20 @@ function couldTake(save, live) {
 
 // Whether waiting (for the window's title, for the app's other windows) can't give the window
 // another save than `match`: its title and size exactly, the last save left, or a save by its
-// title or size that only it could take. A title only alike may still change.
+// title that only it could take. Not by size alone (apps open a window at the size of the one
+// closed last), nor by the title it opened with (Firefox's, "Mozilla Firefox", a save can have).
 /**
  * @param {Save[]} saves
  * @param {boolean[]} taken
  * @param {Match} match the window's bestMatch
  * @param {LiveWindow} live
  * @param {LiveWindow[]} others the other windows waiting for a save
+ * @param {boolean} retitled the window's title isn't the one it opened with
  * @returns {boolean}
  */
-function isDecided(saves, taken, match, live, others) {
+function isDecided(saves, taken, match, live, others, retitled) {
     if (match.tier === 1 || saves.filter(function (s, i) { return !taken[i] }).length === 1) return true
-    if (match.tier > 3) return false
+    if (match.tier !== 2 || !retitled) return false
     for (var i = 0; i < saves.length; i++) {
         if (i !== match.index && !taken[i] && couldTake(saves[i], live)) return false
     }

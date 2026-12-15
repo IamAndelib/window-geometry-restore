@@ -91,10 +91,12 @@ on, and how to test a change before it reaches anyone's desktop.
     size first, then the same title (apps reopen windows at the size of the last one closed),
     then the same size, then a title alike, then the only save left. Titles are compared with
     digits dropped (apps number new windows). A match applies at once when waiting can't change it
-    (`Engine.isDecided`): the same title and size, the only save left, or the window's own title
-    or size when no other save fits it and no other waiting window fits that save (a save the app
-    doesn't reopen doesn't hold it up). The rest wait up to 10 s for the set to arrive. Equal
-    matches (alike windows) are ranked by when
+    (`Engine.isDecided`): the same title and size, the only save left, or the same title when no
+    other save fits the window and no other waiting window fits the save, so a save the app
+    doesn't reopen doesn't hold it up. Not by size alone, nor by the title a window opens with:
+    apps open a window at the size of the one closed last, and Firefox opens as "Mozilla Firefox",
+    which a save can be titled too. The rest wait up to 10 s for the set to arrive. Equal matches
+    (alike windows) are ranked by when
     their saves closed: one closed clearly later, on its own, wins (a single window reopens where
     it was closed last); saves closed together (a logout, an app quitting) go in close order, so
     alike windows reopening in the order they opened keep their places (`Engine.closeRanks`,

@@ -2371,12 +2371,12 @@ test('a monitor the app opened no window on this time keeps its part of the layo
     assert.deepEqual(saved.map((s) => [s.c, s.o.n]).sort(), [['Left', 'DP-1'], ['Right', 'HDMI-A-1']])
 })
 
-// A browser window closed alone on DP-1, then the browser quit from HDMI-A-1 with the windows
-// titled `last`. It reopens only those: DP-1's save is never filled.
-function quitBrowser(rt, last = ['Release notes']) {
-    const alone = onMonitor(rt, 'firefox', 0, { x: 100, y: 100, width: 960, height: 1000 }, 'Weather report — Mozilla Firefox')
+// A browser window titled `alone` closed alone on DP-1, then the browser quit from HDMI-A-1 with
+// the windows titled `last`. It reopens only those: DP-1's save is never filled.
+function quitBrowser(rt, last = ['Release notes'], alone = 'Weather report — Mozilla Firefox') {
+    const first = onMonitor(rt, 'firefox', 0, { x: 100, y: 100, width: 960, height: 1000 }, alone)
     const quit = last.map((title, i) => onMonitor(rt, 'firefox', 1, { x: 2000 + 640 * i, y: 0, width: 640, height: 1000 }, title + ' — Mozilla Firefox'))
-    alone.emitClosed()
+    first.emitClosed()
     closeAll(...quit)
     advanceClock(rt, 4000)
 }
@@ -2394,6 +2394,15 @@ test('a window titled like one save, the only one it could take, is restored at 
     retitle(w, 'Release notes — Mozilla Firefox')
     assert.deepEqual([w.x, w.y, w.width], [2000, 0, 640])
     assert.ok(groupOf(rt, 'firefox').session, 'the session still waits for the other save')
+})
+
+test('the title a window opens with doesn\'t decide its save: a save may have it too', () => {
+    const rt = buildRuntime()
+    quitBrowser(rt, ['Release notes'], 'Mozilla Firefox')
+    const w = openBrowser(rt, 1200, 800)
+    assert.equal(w._geometryWrites, 0, 'it waits for its own title')
+    retitle(w, 'Release notes — Mozilla Firefox')
+    assert.deepEqual([w.x, w.y, w.width], [2000, 0, 640])
 })
 
 test('a window titled like one save waits while another waiting window could take that save', () => {
