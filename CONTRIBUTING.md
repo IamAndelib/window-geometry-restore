@@ -95,7 +95,12 @@ on, and how to test a change before it reaches anyone's desktop.
     other save fits the window and no other waiting window fits the save, so a save the app
     doesn't reopen doesn't hold it up. Not by size alone, nor by the title a window opens with:
     apps open a window at the size of the one closed last, and Firefox opens as "Mozilla Firefox",
-    which a save can be titled too. The rest wait up to 10 s for the set to arrive. Equal matches
+    which a save can be titled too. A maximized window's size isn't the normal size its save has:
+    it doesn't rule out another maximized save (or any, if KWin's placement maximized it). With a
+    maximized save by its title it is placed there meanwhile (`Engine.isLikely`, `placeLikely`),
+    and moves on if its title becomes another save's (a sign-in page leading to the inbox), until
+    the restore is settled or the user takes the window (`settleLikely`).
+    The rest wait up to 10 s for the set to arrive. Equal matches
     (alike windows) are ranked by when
     their saves closed: one closed clearly later, on its own, wins (a single window reopens where
     it was closed last); saves closed together (a logout, an app quitting) go in close order, so

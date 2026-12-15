@@ -109,10 +109,21 @@ interface Match {
     rank: number
     /** Set by main.qml matchFor: waiting can't change it (Engine.isDecided). */
     decided?: boolean
+    /** Set by main.qml matchFor: not decided, but nearly always its own (Engine.isLikely). */
+    likely?: boolean
 }
 
 /** What bestMatch compares a window by. */
-interface LiveWindow { caption: string; width: number; height: number; framed?: boolean | null }
+interface LiveWindow {
+    caption: string
+    width: number
+    height: number
+    framed?: boolean | null
+    /** Maximized: its size says nothing about its normal size (Engine.couldTake). */
+    maximized?: boolean
+    /** KWin's placement maximized it, as every window: its save needn't be maximized. */
+    placedMaximized?: boolean
+}
 
 /** What Engine.isDialog judges a window by. */
 interface DialogSize {
@@ -299,6 +310,8 @@ interface Entry {
     opening: boolean
     /** Assigned to the window while it was hidden: restored once it is shown (assignSave, restoreShown). */
     held: Save | null
+    /** The save it was placed by while its restore isn't settled (placeLikely). */
+    likely: Save | null
     /** The tile it was maximized from, while maximized (main.qml onMaximizeAboutToChange). */
     maxTile: MaxTile | null
     /** The tile it was maximized from, set aside while the user's drag or resize took it out of

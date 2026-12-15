@@ -329,8 +329,20 @@ function matchTier(save, live, caption) {
  * @param {LiveWindow} live
  * @returns {boolean}
  */
-function couldTake(save, live) {
+function looksAlike(save, live) {
     return !framedUnlike(save, live.framed) && matchTier(save, live, captionScore(save.caption, live.caption)) > 0
+}
+
+// Whether a save may be the window's own. A maximized window's size isn't the normal size its
+// save has, so it doesn't rule out a maximized save, nor any if KWin's placement maximized it.
+/**
+ * @param {Save} save
+ * @param {LiveWindow} live
+ * @returns {boolean}
+ */
+function couldTake(save, live) {
+    return looksAlike(save, live) ||
+        (!!live.maximized && (!!save.maximized || !!live.placedMaximized) && !framedUnlike(save, live.framed))
 }
 
 // Whether waiting (for the window's title, for the app's other windows) can't give the window
@@ -348,14 +360,39 @@ function couldTake(save, live) {
  */
 function isDecided(saves, taken, match, live, others, retitled) {
     if (match.tier === 1 || saves.filter(function (s, i) { return !taken[i] }).length === 1) return true
-    if (match.tier !== 2 || !retitled) return false
-    for (var i = 0; i < saves.length; i++) {
-        if (i !== match.index && !taken[i] && couldTake(saves[i], live)) return false
-    }
-    for (var j = 0; j < others.length; j++) {
-        if (couldTake(saves[match.index], others[j])) return false
-    }
-    return true
+    return match.tier === 2 && retitled && isOnlyFit(saves, taken, match.index, live, others, couldTake)
+}
+
+// Whether a maximized window's title gives it a maximized save that only other maximized saves
+// (or windows) keep from being decided: nearly always its own, so main.qml places it there
+// meanwhile (placeLikely), and moves it on if its title turns out to be another save's.
+/**
+ * @param {Save[]} saves
+ * @param {boolean[]} taken
+ * @param {Match} match the window's bestMatch
+ * @param {LiveWindow} live
+ * @param {LiveWindow[]} others the other windows waiting for a save
+ * @param {boolean} retitled the window's title isn't the one it opened with
+ * @returns {boolean}
+ */
+function isLikely(saves, taken, match, live, others, retitled) {
+    return match.tier === 2 && retitled && !!live.maximized && saves[match.index].maximized === 3 &&
+        isOnlyFit(saves, taken, match.index, live, others, looksAlike)
+}
+
+// Whether a window fits no other save left, and no other waiting window fits its save.
+/**
+ * @param {Save[]} saves
+ * @param {boolean[]} taken
+ * @param {number} index
+ * @param {LiveWindow} live
+ * @param {LiveWindow[]} others
+ * @param {(save: Save, live: LiveWindow) => boolean} fits
+ * @returns {boolean}
+ */
+function isOnlyFit(saves, taken, index, live, others, fits) {
+    return !saves.some(function (s, i) { return i !== index && !taken[i] && fits(s, live) }) &&
+        !others.some(function (o) { return fits(saves[index], o) })
 }
 
 // A window less than half a save's width and height.
