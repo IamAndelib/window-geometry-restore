@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 430" font-family="Noto Sans, Inter, Segoe UI, Helvetica, Arial, sans-serif">
+  <title>Without the script, reopened windows pile up in the middle of the screen. With it, each one is back in its place.</title>
+  <defs>
+    <linearGradient id="wall" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#22405c"/>
+      <stop offset="1" stop-color="#15222f"/>
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="430" rx="18" fill="#1b1e20"/>
+
+  <text x="40" y="52" font-size="24" font-weight="600" fill="#a1a9b1">Without it</text>
+  <rect x="40" y="76" width="530" height="314" rx="12" fill="url(#wall)"/>
+  <rect x="40" y="366" width="530" height="24" fill="#0f1417"/>
+  <g stroke="#0f1417" stroke-width="2">
+    <rect x="165" y="128" width="250" height="160" rx="8" fill="#e9eef2"/>
+    <rect x="180" y="141" width="250" height="160" rx="8" fill="#3b434a"/>
+    <rect x="195" y="154" width="250" height="160" rx="8" fill="#e9eef2"/>
+  </g>
+  <path d="M196 162a7 7 0 0 1 7-7h234a7 7 0 0 1 7 7v16H196z" fill="#6d7780"/>
+  <text x="208" y="172" font-size="13" fill="#ffffff">Chat</text>
+
+  <text x="630" y="52" font-size="24" font-weight="600" fill="#3daee9">With Window Geometry Restore</text>
+  <rect x="630" y="76" width="530" height="314" rx="12" fill="url(#wall)"/>
+  <rect x="630" y="366" width="530" height="24" fill="#0f1417"/>
+  <g stroke="#0f1417" stroke-width="2">
+    <rect x="642" y="88" width="300" height="266" rx="8" fill="#e9eef2"/>
+    <rect x="954" y="88" width="194" height="150" rx="8" fill="#e9eef2"/>
+    <rect x="954" y="250" width="194" height="104" rx="8" fill="#3b434a"/>
+  </g>
+  <g fill="#3daee9">
+    <path d="M643 96a7 7 0 0 1 7-7h284a7 7 0 0 1 7 7v16H643z"/>
+    <path d="M955 96a7 7 0 0 1 7-7h178a7 7 0 0 1 7 7v16H955z"/>
+    <path d="M955 258a7 7 0 0 1 7-7h178a7 7 0 0 1 7 7v16H955z"/>
+  </g>
+  <g font-size="13" fill="#10202b">
+    <text x="655" y="106">Browser</text>
+    <text x="967" y="106">Chat</text>
+    <text x="967" y="268">Terminal</text>
+  </g>
+  <g fill="#c3ccd4">
+    <rect x="662" y="136" width="190" height="12" rx="6"/>
+    <rect x="662" y="162" width="250" height="8" rx="4"/>
+    <rect x="662" y="180" width="230" height="8" rx="4"/>
+    <rect x="662" y="198" width="244" height="8" rx="4"/>
+    <rect x="662" y="226" width="120" height="96" rx="6"/>
+    <rect x="796" y="226" width="120" height="96" rx="6"/>
+    <rect x="970" y="130" width="96" height="20" rx="10"/>
+    <rect x="970" y="190" width="120" height="20" rx="10"/>
+  </g>
+  <rect x="1042" y="160" width="92" height="20" rx="10" fill="#9ad4f3"/>
+  <g fill="#7fd6a2">
+    <rect x="968" y="288" width="70" height="6" rx="3"/>
+    <rect x="968" y="304" width="120" height="6" rx="3"/>
+    <rect x="968" y="320" width="50" height="6" rx="3"/>
+  </g>
+</svg>
