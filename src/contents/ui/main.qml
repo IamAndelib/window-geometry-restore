@@ -413,7 +413,7 @@ Item {
             id: id, w: w, cls: cls, resourceClass: resourceClass, desktopKey: '', activityKey: '', groupKey: '', label: cls,
             assigned: !!adopted, userPlaced: false, provisional: null, openedAt: adopted ? 0 : Date.now(),
             opened: adopted ? null : { x: Math.round(w.x), y: Math.round(w.y), w: Math.round(w.width), h: Math.round(w.height) }, restoredFrom: null, placedFrom: null, dialog: null, framed: null, unmaximizedUntil: 0,
-            openedMaximized: w.maximizeMode === 3, unmaximizedPlaced: false,
+            placedMaximized: !adopted && w.maximizeMode === 3 && placesMaximized(), unmaximizedPlaced: false,
             openedKey: named, openingCaption: caption, learnedAs: null, learnings: 0, prediction: predicted ? { from: named, until: Date.now() + Engine.PREDICTION_MS } : null,
             home: null, tile: null, free: null, pendingTile: null, opening: true, held: null, likely: null,
             maxTile: null, draggedMaxTile: null, swapping: false, requestedMode: Number(w.maximizeMode) || 0, floatingTarget: null,
@@ -593,6 +593,8 @@ Item {
         // Maximized from a tile on the monitor it left (onMaxTileLeft).
         var maxTile = entry.maxTile
         if (maxTile) Qt.callLater(function () { onMaxTileLeft(id, maxTile) })
+        // Sent to another monitor by the user ("Window to next screen"), not by placeLikely.
+        if (entry.likely && entry.likely.output && !sameMonitor(entry.likely.output, monitorOf(entry))) settleLikely(entry)
         var group = live[entry.groupKey]
         try {
             if (group.buffer.length && finalizeLeftMonitors(group)) persist()
@@ -735,7 +737,7 @@ Item {
                 // Unless KWin had maximized it and the restore didn't keep that (unmaximizePlaced).
                 if (before.maximized && entry.unmaximizedPlaced) {
                     w.setMaximize(true, true)
-                    entry.openedMaximized = true
+                    entry.placedMaximized = true
                 }
                 return
             }
@@ -1478,7 +1480,7 @@ Item {
         var w = entry.w
         return {
             caption: Engine.openingTitle(w.caption), width: Math.round(w.width), height: Math.round(w.height), framed: entry.framed,
-            maximized: w.maximizeMode === 3, placedMaximized: entry.openedMaximized && placesMaximized()
+            maximized: w.maximizeMode === 3, placedMaximized: entry.placedMaximized
         }
     }
 
@@ -1563,10 +1565,10 @@ Item {
             return null
         }
         // Placed already (placeLikely): only another save's own title moves it on, not a page no
-        // save has.
+        // save has. A window titled like its save now comes first (its score is higher).
         var likely = entry.likely ? session.saves.indexOf(entry.likely) : -1
         if (likely !== -1 && !taken[likely] && (!match || match.score < 100)) {
-            match = { index: likely, tier: 2, dims: 0, score: 100, rank: session.ranks[likely] }
+            match = { index: likely, tier: 2, dims: 0, score: 0, rank: session.ranks[likely] }
         }
         // A save after all (its title or size changed): the app's window.
         if (match) {
@@ -1619,7 +1621,7 @@ Item {
     function placeLikely(entry, save) {
         if (entry.likely === save || entry.requestedMode !== 3 || !isShownNow(entry.w)) return
         if (save.output && !resolveOutput(save.output)) return
-        if (!entry.likely && entry.openedMaximized && placesMaximized()) return
+        if (entry.placedMaximized) return
         var before = entry.likely
         entry.likely = null // its own un-maximize isn't the user's (onMaximizeAboutToChange)
         try {
@@ -1636,7 +1638,7 @@ Item {
     }
 
     // A window placed by its title keeps that save once the user takes it (moved, un-maximized,
-    // sent to another desktop): its title doesn't move it any more.
+    // sent to another monitor or desktop): its title doesn't move it any more.
     /**
      * @param {Entry} entry
      */
@@ -2009,7 +2011,7 @@ Item {
      * @param {Entry} entry
      */
     function unmaximizePlaced(entry) {
-        if (!entry.openedMaximized || !placesMaximized()) return
+        if (!entry.placedMaximized) return
         // The frame stays maximized until the app follows: canPlace must not wait for it.
         entry.unmaximizedUntil = Date.now() + Engine.RETRY_MAX_AGE_MS
         entry.unmaximizedPlaced = true
@@ -2476,7 +2478,7 @@ Item {
         var entry = tracked[id]
         if (!entry) return
         entry.requestedMode = mode
-        entry.openedMaximized = false
+        entry.placedMaximized = false
         if (mode !== 3) settleLikely(entry)
         if (entry.swapping || !restoreMaximizedTile) return
         var w = entry.w

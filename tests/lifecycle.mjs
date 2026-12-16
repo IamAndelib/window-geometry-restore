@@ -7537,3 +7537,43 @@ test('an app\'s only window, restored maximized and then renamed to another app,
     assert.equal(w.maximizeMode, 0)
     assert.deepEqual(rt.getLogs().filter((l) => l.includes('failed')), [])
 })
+
+test('a maximized window placed by its title and then on another page gives way to the one with that title now', () => {
+    const rt = buildRuntime()
+    quitMaximized(rt)
+    const first = openMaximized(rt)
+    retitle(first, 'Inbox — Mozilla Firefox')
+    retitle(first, 'News — Mozilla Firefox')
+    const second = openMaximized(rt)
+    retitle(second, 'Inbox — Mozilla Firefox')
+    deadline(rt)
+    const saveOf = (w) => rt.trackedRef()[w.internalId].restoredFrom.save.caption
+    assert.deepEqual([first, second].map(saveOf), ['Sign in — Mozilla Firefox', 'Inbox — Mozilla Firefox'])
+})
+
+test('a maximized window placed by its title and sent to another monitor isn\'t moved by its title any more', () => {
+    const rt = buildRuntime()
+    quitMaximized(rt)
+    const w = openMaximized(rt)
+    retitle(w, 'Inbox — Mozilla Firefox')
+    const entry = rt.trackedRef()[w.internalId]
+    w._output = outputs[1]
+    w._emit('outputChanged')
+    assert.ok(entry.likely, 'its own placement isn\'t the user\'s')
+    w._output = outputs[0] // KWin's "Window to next screen": no move started, still maximized
+    w._emit('outputChanged')
+    const writes = w._geometryWrites
+    retitle(w, 'Sign in — Mozilla Firefox')
+    deadline(rt)
+    assert.equal(w._geometryWrites, writes)
+    assert.equal(entry.placedFrom.caption, 'Inbox — Mozilla Firefox')
+})
+
+test('KWin\'s window placement is read once per window opening maximized, however many wait and change title', () => {
+    const rt = buildRuntime('{}', {}, null, PLACES_MAXIMIZED)
+    quitMaximized(rt)
+    const reads = rt.rulesFiles.length
+    const windows = Array.from({ length: 6 }, () => openMaximized(rt))
+    for (const title of ['News', 'Weather', 'Maps']) for (const w of windows) retitle(w, title + ' — Mozilla Firefox')
+    assert.equal(rt.rulesFiles.length - reads, windows.length)
+})

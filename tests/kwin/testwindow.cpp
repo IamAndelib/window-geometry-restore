@@ -9,6 +9,7 @@
 // asks KWin for no title bar (QGIS's splash, Kdenlive's welcome screen). "maximize-late" asks to be
 // maximized just after showing, before KWin confirms the window (Kdenlive). "retitle=NEW"
 // changes the title to NEW shortly after the window is shown (300 ms, or MS), as browsers do.
+// Several come one after another, that long apart: a page on the way to another.
 // "log-resizes" prints "RESIZE <w> <h>" to stderr for every size the window takes (its client
 // size, without the title bar), so a scenario can tell a size the app was sent on the way.
 #include <QColor>
@@ -84,10 +85,11 @@ int main(int argc, char **argv)
             retitleMs = arg.mid(11).toInt();
         }
     }
+    int retitles = 0;
     for (const QString &arg : args) {
         if (arg.startsWith(QStringLiteral("retitle="))) {
             const QString title = arg.mid(8);
-            QTimer::singleShot(retitleMs, &window, [&window, title]() { window.setTitle(title); });
+            QTimer::singleShot(retitleMs * ++retitles, &window, [&window, title]() { window.setTitle(title); });
         }
     }
     return app.exec();

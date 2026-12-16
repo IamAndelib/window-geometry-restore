@@ -324,6 +324,7 @@ function matchTier(save, live, caption) {
     return caption >= CAPTION_FALLBACK ? 4 : 0
 }
 
+// Whether a window could take a save by its title or size.
 /**
  * @param {Save} save
  * @param {LiveWindow} live

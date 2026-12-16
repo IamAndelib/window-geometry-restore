@@ -280,6 +280,28 @@ test('isDecided: its title and size, the last save left, or a save by its new ti
     assert.equal(decided(live({ caption: 'Main', framed: true }), { among: splash }), true, 'a save framed unlike it is none it could take')
 })
 
+test('isDecided and isLikely: a maximized window\'s size doesn\'t tell maximized saves apart', () => {
+    const maxed = (caption, fields = {}) => save({ caption, width: 900, height: 600, maximized: 3, ...fields })
+    const window = live({ caption: 'Inbox', width: 1920, height: 1080, maximized: true })
+    const judge = (saves, w = window, { others = [], retitled = true } = {}) => {
+        const match = engine.bestMatch(saves, w, [])
+        return [engine.isDecided(saves, [], match, w, others, retitled), engine.isLikely(saves, [], match, w, others, retitled)]
+    }
+    const floating = save({ caption: 'Sign in', width: 700, height: 500 })
+    assert.deepEqual(judge([maxed('Inbox'), floating]), [true, true], 'the only maximized save')
+    assert.deepEqual(judge([maxed('Inbox'), maxed('Sign in')]), [false, true], 'another maximized save left')
+    assert.deepEqual(judge([maxed('Inbox'), maxed('Sign in')], window, { retitled: false }), [false, false], 'the title it opened with')
+    assert.deepEqual(judge([maxed('Inbox'), maxed('Sign in')], { ...window, maximized: false }), [true, false], 'not maximized: its size tells')
+    assert.deepEqual(judge([save({ caption: 'Inbox', width: 700 }), maxed('Sign in')]), [false, false], 'titled like a floating save')
+    assert.deepEqual(judge([maxed('Inbox', { maximized: 1 }), maxed('Sign in')]), [false, false], 'a save maximized one way')
+    assert.deepEqual(judge([maxed('Inbox'), maxed('Inbox 2')]), [false, false], 'two saves with its title')
+    assert.deepEqual(judge([maxed('Inbox'), floating], window, { others: [{ ...window, caption: 'Firefox' }] }), [false, true],
+        'another maximized window waiting')
+    assert.deepEqual(judge([maxed('Inbox'), floating], window, { others: [window] }), [false, false], 'another window titled the same')
+    assert.deepEqual(judge([maxed('Inbox'), floating], { ...window, placedMaximized: true }), [false, true],
+        'maximized by KWin\'s placement: a floating save may be its own')
+})
+
 test('single-save fallback: the lone save always applies to the next window (tier 5)', () => {
     const saves = [save({ caption: 'Unrelated', width: 640, height: 480 })]
     const m = engine.bestMatch(saves, live({ caption: 'WhatsApp', width: 1200, height: 900 }), [])

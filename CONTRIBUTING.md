@@ -99,11 +99,10 @@ on, and how to test a change before it reaches anyone's desktop.
     it doesn't rule out another maximized save (or any, if KWin's placement maximized it). With a
     maximized save by its title it is placed there meanwhile (`Engine.isLikely`, `placeLikely`),
     and moves on if its title becomes another save's (a sign-in page leading to the inbox), until
-    the restore is settled or the user takes the window (`settleLikely`).
-    The rest wait up to 10 s for the set to arrive. Equal matches
-    (alike windows) are ranked by when
-    their saves closed: one closed clearly later, on its own, wins (a single window reopens where
-    it was closed last); saves closed together (a logout, an app quitting) go in close order, so
+    the restore is settled or the user takes the window (`settleLikely`). The rest wait up to
+    10 s for the set to arrive. Equal matches (alike windows) are ranked by when their saves
+    closed: one closed clearly later, on its own, wins (a single window reopens where it was
+    closed last); saves closed together (a logout, an app quitting) go in close order, so
     alike windows reopening in the order they opened keep their places (`Engine.closeRanks`,
     bursts chained as `finalizeMonitor` chains closes). Close times count real time, after every
     saved one (`followSavedCloses`, `nextCloseTime`): a clock that ran ahead, or was set back,

@@ -884,6 +884,69 @@ def s_opening_title_of_a_save():
         sb.wait(in_place, 3, "the window in its own place")
 
 
+SIGN_IN, INBOX = "Sign in — Mozilla Firefox", "Inbox — Mozilla Firefox"
+
+
+def two_maximized_windows(sb, app, sign_in=(100, 100, 900, 600)):
+    """"Sign in" and "Inbox" (on monitor 2), both maximized, closed together, "Inbox" last."""
+    windows = []
+    for title, place in ((SIGN_IN, sign_in), (INBOX, (2300, 200, 1000, 650))):
+        windows.append(sb.open_app(app, title))
+        sb.set_geometry(title, *place)
+        sb.probe("win(%s).setMaximize(true, true); return 1" % json.dumps(title))
+        sb.settle(0.5)
+    for w in windows:
+        w.close()
+    check([x.get("max") for x in sb.saved()["apps"][app]["w"]] == [3, 3], "precondition: both saved maximized")
+    sb.pointer.move(400, 400)
+
+
+def s_maximized_by_a_title_on_the_way():
+    """Of two windows saved maximized, only "Inbox" reopens, maximized, titled "Mozilla Firefox" and
+    then "Sign in" at first. It is back on monitor 2 as soon as it has its own title, before the
+    restore gives up waiting (10 s), and stays there, un-maximizing to its own normal size."""
+    app = "org.example.firefox"
+    for via in (None, SIGN_IN):
+        with sandbox(outputs=2) as sb:
+            two_maximized_windows(sb, app)
+            sb.open_app(app, INBOX, size=(1200, 800), maximized=True, first_title="Mozilla Firefox", via=via, retitle_ms=700, settle=0)
+            if via:
+                sb.wait(lambda: sb.window(via), 3, "its title on the way")
+                sb.settle(0.4)
+                check(sb.window(via)["output"] == "Virtual-0", "by the title on the way: %s" % sb.window(via))
+
+            def in_place():
+                w = sb.window(INBOX)
+                return w and w["output"] == "Virtual-1" and w["maximized"] == 3
+            sb.wait(in_place, 3, "the window maximized on monitor 2")
+            sb.settle(11)
+            check(in_place(), "still there once the restore is over: %s" % sb.window(INBOX))
+            sb.probe("win(%s).setMaximize(false, false); return 1" % json.dumps(INBOX))
+            sb.settle(0.6)
+            check(rect(sb.window(INBOX)) == (2300, 200, 1000, 650), "its normal size after: %s" % (rect(sb.window(INBOX)),))
+
+
+def s_maximized_by_its_title_then_taken():
+    """Placed on monitor 2 by its title, then un-maximized, or sent to monitor 1 with KWin's "Window
+    to next screen": another saved window's title (monitor 2 too) doesn't move it again."""
+    app = "org.example.firefox"
+    for take in ("workspace.slotWindowToNextScreen()", "win(%s).setMaximize(false, false)" % json.dumps(INBOX)):
+        with sandbox(outputs=2) as sb:
+            two_maximized_windows(sb, app, sign_in=(2100, 100, 900, 600))
+            sb.open_app(app, SIGN_IN, size=(1200, 800), maximized=True, first_title="Mozilla Firefox", via=INBOX, retitle_ms=2500, settle=0)
+            sb.wait(lambda: sb.window(INBOX) and sb.window(INBOX)["output"] == "Virtual-1", 4, "placed by its title")
+            sb.settle(0.4)
+            sb.activate(INBOX)
+            sb.probe(take + "; return 1")
+            sb.settle(0.6)
+            before = sb.window(INBOX)
+            check(before and (before["output"] == "Virtual-0" or not before["maximized"]), "precondition, taken: %s" % before)
+            sb.wait(lambda: sb.window(SIGN_IN), 4, "the other title")
+            sb.settle(11)
+            after = sb.window(SIGN_IN)
+            check(all(after[k] == before[k] for k in ("geo", "maximized", "output")), "%s: %s, was %s" % (take, after, before))
+
+
 def s_tiled_sent_to_other_monitor():
     """Quick-tiled left on monitor 1, sent to monitor 2 with KWin's "Window to next screen":
     reopened, it is tiled left on monitor 2, and a drag out gives back its pre-tile size."""
@@ -2244,6 +2307,8 @@ SCENARIOS = [
     s_reopened_at_last_closed_size,
     s_one_reopened_at_the_others_size,
     s_opening_title_of_a_save,
+    s_maximized_by_a_title_on_the_way,
+    s_maximized_by_its_title_then_taken,
     s_tiled_sent_to_other_monitor,
     s_quick_tiled_window_on_unplugged_monitor,
     s_tiled_then_maximized,
