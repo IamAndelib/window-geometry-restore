@@ -2,6 +2,18 @@
 
 Notable changes to Window Geometry Restore. Each release's GitHub notes are published from its section here.
 
+## [1.5.2] - 2026-12-16
+
+**Fixes**
+- **No more 10-second wait for a window the app doesn't reopen** ([#21](https://github.com/IamAndelib/window-geometry-restore/pull/21), fix by @stasadev). If you had closed one window of an app on its own before quitting, the app reopened only the other one, and that sat in the wrong place for 10 seconds while the script waited for both. Now it goes to its place as soon as its title shows which one it is, in Firefox usually within about a second.
+- **Maximized windows are placed at once too.** If the title then changes to another remembered window's, for example from a sign-in page to your inbox, the window moves on to that place. Once you move it, un-maximize it or send it to another monitor, desktop or activity, the script leaves it there.
+
+Some windows can still wait up to 10 seconds: those that open with their final title already (Chromium's do), and those KWin opens maximized because its window placement is set to "Maximized".
+
+Known issue: when Firefox reopens after a crash or after being killed, it sometimes changes its own size right after it is placed, and keeps that size.
+
+Going back to 1.5.1 works: the saved data is the same.
+
 ## [1.5.1] - 2026-12-14
 
 **Changes**
