@@ -35,7 +35,7 @@ the splash, Writer and Calc are one app to the script.
 
   An untouched window is where its save (or KWin) put it, so a mistaken hand-off loses nothing:
   the layout from before puts the next window there again.
-- **LibreOffice components** are told apart by KWin rules (README), not by the script: telling
+- **LibreOffice components** are told apart by KWin rules (docs/troubleshooting.md), not by the script: telling
   apps apart by title would split apps whose titles change.
 
 ## Limits
