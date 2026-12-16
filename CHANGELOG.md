@@ -2,6 +2,15 @@
 
 Notable changes to Window Geometry Restore. Each release's GitHub notes are published from its section here.
 
+## [1.5.3] - 2026-12-16
+
+**Fixed**
+- **Firefox keeps its place after a crash.** When it reopened after crashing or being killed, Firefox sometimes changed its own size just after its window was restored, and stayed that way. The window now goes back to the size and place you left it at. This works for any app that does the same.
+
+Resizing a window with the mouse, snapping it or maximizing it works as before, also right after it opens. Only a KWin grow or shrink shortcut used in the first 2 seconds may be undone; press it again.
+
+Going back to 1.5.2 works: the saved data is the same.
+
 ## [1.5.2] - 2026-12-16
 
 **Fixes**
