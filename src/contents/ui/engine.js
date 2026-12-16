@@ -68,6 +68,9 @@ var MAX_CAPTION = 256
 var MAX_SAVES = 32
 var RETRY_MAX_AGE_MS = 10000
 var MAX_GEOMETRY_TRIES = 3
+// An app may set a size of its own just after the restore (Firefox reopened after a crash: 0.1 to
+// 0.3 s later). The window is put back if that happens within this of being seen in its place.
+var IN_PLACE_MS = 2000
 var TICK_MS = 250
 var MAX_BUFFER = 64
 // The latest time a Date can hold (ms).
@@ -1250,11 +1253,10 @@ function parseRules(read) {
         var id = String(ids[i]).trim()
         if (!id) continue
         if (String(read(id + '/Enabled')) === 'false') continue
-        var geometry = []
-        for (var j = 0; j < RULE_GEOMETRY.length; j++) {
-            if (RULE_KINDS.indexOf(parseInt(String(read(id + '/' + RULE_GEOMETRY[j] + 'rule')), 10)) !== -1) geometry.push(RULE_GEOMETRY[j])
-        }
-        if (!geometry.length) continue
+        var lasting = RULE_GEOMETRY.some(function (name) {
+            return RULE_KINDS.indexOf(parseInt(String(read(id + '/' + name + 'rule')), 10)) !== -1
+        })
+        if (!lasting) continue
         /** @param {string} key */
         var text = function (key) {
             var v = read(id + '/' + key)
@@ -1264,7 +1266,7 @@ function parseRules(read) {
         var wmclass = ruleCondition(normalizeRuleText(text('wmclass')), text('wmclassmatch'))
         var title = ruleCondition(normalizeRuleText(text('title')), text('titlematch'))
         rules.push({
-            id: id, description: text('Description'), geometry: geometry,
+            id: id, description: text('Description'),
             wmclass: wmclass, wmclasscomplete: text('wmclasscomplete') === 'true', title: title, types: text('types'),
             unreadable: wmclass.unreadable ? 'wmclass' : (title.unreadable ? 'title' : null)
         })

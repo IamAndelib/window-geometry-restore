@@ -56,7 +56,7 @@ const REQUIRED_FUNCTIONS = [
     'watchMaxTile', 'unwatchMaxTile', 'dropMaxTile', 'onMaxTileGeometryChanged', 'onMaxTileLeft', 'onMaximizedChanged', 'swapToTile',
     'swapRestoreTarget', 'swapToFloating', 'retileAfterRestore', 'repairTileRestore', 'fallBackFromTile', 'startSwapBack', 'runSwapBacks',
     'pointerOnTopEdge', 'onMoveResizeFinished', 'releaseMaxTile', 'releaseMaxTiles',
-    'sweepRetries', 'sweepSessions', 'sweepPredictions', 'sweepPendingTiles', 'isIdle', 'ensureTick', 'onTick',
+    'resizedByApp', 'sweepRetries', 'sweepSessions', 'sweepPredictions', 'sweepPendingTiles', 'isIdle', 'ensureTick', 'onTick',
     'handleAdded', 'handleRemoved', 'startup', 'shutdown'
 ]
 assert.deepEqual(Object.keys(extracted), REQUIRED_FUNCTIONS, 'harness drift: main.qml functions changed')
@@ -130,7 +130,8 @@ function makeTile(output, parent, rel, custom) {
     tile._managed = 0
     tile.manage = (w) => {
         tile._managed++
-        return w._tileTo(tile)
+        w._tileTo(tile)
+        return true
     }
     // Tile::unmanage: the window leaves the tile for its restore geometry (requestTile(nullptr)).
     tile.unmanage = (w) => {
@@ -1102,6 +1103,124 @@ test('retries never fight a window that got maximized after the restore', () => 
     rt.tick()
     assert.equal(r.width, 1920)
     assert.equal(rt.retriesRef().length, 0)
+})
+
+// One window of 'app' closed at 50,50 700x500 and reopened, restored and seen in place once.
+const reopenedInPlace = (rt, size = { width: 600, height: 400 }) => {
+    const w = makeWindow({ cls: 'app', caption: 'App', x: 50, y: 50, width: 700, height: 500 })
+    rt.trackWindow(w)
+    w.emitClosed()
+    const r = makeWindow({ cls: 'app', caption: 'App', x: 50, y: 50, ...size })
+    rt.trackWindow(r)
+    assert.deepEqual(frameOf(r), [50, 50, 700, 500], 'precondition: restored')
+    advanceClock(rt, Engine.TICK_MS)
+    rt.tick()
+    return r
+}
+
+test('an app that resizes its window just after the restore: the window goes back to its place', () => {
+    // KWin up to 6.7 keeps the top left corner; from 6.8 on the center, the title bar on screen.
+    const resized = [{ x: 50, y: 50, width: 760, height: 560 }, { x: 20, y: 20, width: 760, height: 560 }, { x: 20, y: 0, width: 760, height: 800 }]
+    // Also when it opened in its place by itself, and nothing had to be written.
+    for (const size of [{ width: 600, height: 400 }, { width: 700, height: 500 }]) {
+        for (const frame of resized) {
+            const rt = buildRuntime()
+            const r = reopenedInPlace(rt, size)
+            r._g = { ...frame }
+            advanceClock(rt, Engine.TICK_MS)
+            rt.tick()
+            assert.deepEqual(frameOf(r), [50, 50, 700, 500], JSON.stringify(frame))
+        }
+    }
+})
+
+test('an app that resizes its window later keeps its size, and the timer stops', () => {
+    const rt = buildRuntime()
+    const r = reopenedInPlace(rt)
+    for (let passed = 0; passed <= Engine.IN_PLACE_MS; passed += Engine.TICK_MS) {
+        advanceClock(rt, Engine.TICK_MS)
+        rt.tick()
+    }
+    assert.equal(rt.retriesRef().length, 0)
+    assert.equal(rt.tickRef().running, false)
+    r._g = { x: 20, y: 20, width: 760, height: 560 }
+    advanceClock(rt, Engine.TICK_MS)
+    rt.tick()
+    assert.deepEqual(frameOf(r), [20, 20, 760, 560])
+})
+
+test('an app that insists on its own size gets it: the script gives up', () => {
+    const rt = buildRuntime()
+    const r = reopenedInPlace(rt)
+    for (let i = 0; i < Engine.MAX_GEOMETRY_TRIES + 1; i++) {
+        r._g = { x: 20, y: 20, width: 760, height: 560 }
+        advanceClock(rt, Engine.TICK_MS)
+        rt.tick()
+    }
+    assert.deepEqual(frameOf(r), [20, 20, 760, 560])
+    assert.equal(rt.retriesRef().length, 0)
+})
+
+test('a window moved by a KWin shortcut or another script just after the restore stays there', () => {
+    // KWin reports no interactive move for these. The next screen may be smaller: resized too.
+    const cases = [
+        { x: 1220, y: 50, width: 700, height: 500 },
+        { x: 1970, y: 50, width: 600, height: 400, next: true },
+        // As an app's resize, but on the next screen.
+        { x: 50, y: 50, width: 760, height: 560, next: true },
+        // A zone or a tiling script: in part as an app's resize would be, on one side only.
+        { x: 0, y: 0, width: 960, height: 1080 },
+        { x: 50, y: 300, width: 760, height: 560 },
+        { x: 300, y: 50, width: 760, height: 560 },
+        { x: 20, y: 300, width: 760, height: 560 },
+        { x: 300, y: 20, width: 760, height: 560 }
+    ]
+    for (const moved of cases) {
+        const rt = buildRuntime()
+        const r = reopenedInPlace(rt)
+        r._g = { x: moved.x, y: moved.y, width: moved.width, height: moved.height }
+        if (moved.next) r._output = fakeWorkspace.screens[1]
+        for (let i = 0; i < 3; i++) {
+            advanceClock(rt, Engine.TICK_MS)
+            rt.tick()
+        }
+        assert.deepEqual(frameOf(r), [moved.x, moved.y, moved.width, moved.height])
+        assert.equal(rt.retriesRef().length, 0)
+    }
+})
+
+test('a window that opens in its place and is moved by a KWin shortcut at once stays there', () => {
+    const rt = buildRuntime()
+    const w = makeWindow({ cls: 'app', caption: 'App', x: 50, y: 50, width: 700, height: 500 })
+    rt.trackWindow(w)
+    w.emitClosed()
+    const r = makeWindow({ cls: 'app', caption: 'App', x: 50, y: 50, width: 700, height: 500 })
+    rt.trackWindow(r)
+    r._g = { x: 1220, y: 50, width: 700, height: 500 }
+    advanceClock(rt, Engine.TICK_MS)
+    rt.tick()
+    assert.deepEqual(frameOf(r), [1220, 50, 700, 500])
+})
+
+test('a window maximized one way just after the restore stays maximized', () => {
+    // Its frame is the one an app's resize from the center would have.
+    const rt = buildRuntime()
+    const r = reopenedInPlace(rt)
+    r.setMaximize(true, false)
+    r._g = { x: 50, y: 0, width: 700, height: 1080 }
+    advanceClock(rt, Engine.TICK_MS)
+    rt.tick()
+    assert.deepEqual(frameOf(r), [50, 0, 700, 1080])
+})
+
+test('an app\'s resize is left alone once KWin was asked to maximize the window', () => {
+    const rt = buildRuntime()
+    const r = reopenedInPlace(rt)
+    r._g = { x: 20, y: 20, width: 760, height: 560 }
+    rt.trackedRef()[r.internalId].requestedMode = 3 // the app hasn't followed yet
+    advanceClock(rt, Engine.TICK_MS)
+    rt.tick()
+    assert.deepEqual(frameOf(r), [20, 20, 760, 560])
 })
 
 test('a user move before a deferred restore wins: the window is left where the user put it', () => {

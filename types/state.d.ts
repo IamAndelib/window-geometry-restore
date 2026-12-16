@@ -144,7 +144,6 @@ interface RuleCondition { test(value: string): boolean; unreadable?: boolean }
 interface Rule {
     id: string
     description: string
-    geometry: string[]
     wmclass: RuleCondition
     wmclasscomplete: boolean
     title: RuleCondition
@@ -372,5 +371,6 @@ interface MaxTile {
  *  startSwapBack). */
 interface SwapBack { id: string; free: Geometry }
 
-/** A geometry write that hasn't stuck yet. */
-interface Retry { id: string; target: PixelRect; tries: number; born: number }
+/** A restored window's place: written again until the window is seen in it, and for a moment
+ *  after if its app resizes it. `seen`: when it was first seen there, and on which monitor. */
+interface Retry { id: string; target: PixelRect; tries: number; born: number; seen: { at: number; output: KOutput | null } | null }

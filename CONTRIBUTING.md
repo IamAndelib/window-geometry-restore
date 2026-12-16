@@ -158,6 +158,10 @@ on, and how to test a change before it reaches anyone's desktop.
     (`applyMaximized`, `dropPendingTile`); a window the user moves meanwhile stays where they
     drop it, as a drag out of the maximize would leave it. Its geometry retries are dropped as
     it is maximized: the floating geometry they write would land on the maximized window.
+  - **An app that resizes itself just after the restore** (Firefox reopened after a crash, 0.1 to
+    0.3 s later) is put back: the window's place is watched for `IN_PLACE_MS` after it is first
+    seen there (`sweepRetries`). Only a resize as KWin does it for an app counts
+    (`resizedByApp`): KWin's shortcuts and other scripts report no move by the user either.
 - **Back to the tile after a maximize** (`main.qml`, *back to the tile after a maximize*; design in
   docs/plans/maximize-from-tile.md). Per tracked entry, `maxTile`: the tile the window was in at
   `maximizedAboutToChange` (not in a move), its area, split and monitor. Nothing calls into KWin
@@ -216,6 +220,10 @@ on, and how to test a change before it reaches anyone's desktop.
   the client size the window has updates its frame and its `output` at once (`frameGeometryChanged`,
   then `outputChanged`); one with another size only once the app acknowledges the configure,
   `output` with it.
+- **An app's own resize** (6.8.4 and 6.4 to 6.7, `XdgToplevelWindow::handleRoleCommit`): up to 6.7
+  the window keeps its top left corner, from 6.8 its center (`preferredSpontaneousGravity`), or
+  the corner when the app answers a configure with another size. `confineInteractiveMove` then
+  keeps the title bar inside the work area.
 - **A full-screen window can't be maximized or restored by a script** (6.8,
   `XdgToplevelWindow::maximize`): `isResizable()` is false while full screen is requested, and
   `maximize` returns at once.

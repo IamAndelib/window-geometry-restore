@@ -513,11 +513,12 @@ class Sandbox:
 
     # ---- apps -------------------------------------------------------------
 
-    def open_app(self, app_id, title, size=(800, 500), fixed=False, maximized=False, settle=0.8, first_title=None, retitle_ms=None, via=None, dialog=False, frameless=False, maximize_late=False, log_resizes=False, x11=False):
+    def open_app(self, app_id, title, size=(800, 500), fixed=False, maximized=False, settle=0.8, first_title=None, retitle_ms=None, via=None, dialog=False, frameless=False, maximize_late=False, log_resizes=False, x11=False, resize_to=None, resize_ms=None):
         """Start an app; KWin places its window, and the script may restore it. With
         `first_title`, the window is shown with that title and renamed to `title` after it
         (after `retitle_ms`, 300 ms by default), with `via` to that title on the way, and to
-        `title` as long after. With `log_resizes`, every size the app takes
+        `title` as long after. With `resize_to` (width, height), the app resizes its window itself
+        once (after `resize_ms`, 600 ms by default). With `log_resizes`, every size the app takes
         is logged for resizes(title). With `x11`, the app runs through Xwayland (the Sandbox
         needs xwayland=True)."""
         args = [str(self.testwindow), app_id, first_title or title, "%dx%d" % size] + (["fixed"] if fixed else []) + (["dialog"] if dialog else []) + (["frameless"] if frameless else []) + (["maximized"] if maximized else []) + (["maximize-late"] if maximize_late else []) + (["log-resizes"] if log_resizes else [])
@@ -525,6 +526,10 @@ class Sandbox:
             args += ["retitle=" + t for t in (via, title) if t]
         if retitle_ms:
             args.append("retitle-ms=%d" % retitle_ms)
+        if resize_to:
+            args.append("resize-to=%dx%d" % resize_to)
+        if resize_ms:
+            args.append("resize-ms=%d" % resize_ms)
         env = self._env()
         if x11:
             if not self.xwayland:

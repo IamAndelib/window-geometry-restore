@@ -626,7 +626,6 @@ test('parseRules keeps only rules that place or size windows, in the ways that l
         other: { wmclass: 'a', wmclassmatch: '1', desktopsrule: '2', opacityactiverule: '2' }
     }))
     assert.deepEqual(rules.map((r) => r.id), ['pos', 'size', 'screen', 'place'])
-    assert.deepEqual(rules[0].geometry, ['position'])
     assert.equal(rules[0].description, 'pos')
 })
 
@@ -743,7 +742,7 @@ test('older saves have no maxTile', () => {
 
 test('a maximize rule counts as a rule that sizes the window', () => {
     const rules = engine.parseRules(rulesFile({ r: { wmclass: 'konsole', wmclassmatch: '2', maximizevert: 'true', maximizevertrule: '3' } }))
-    assert.deepEqual(rules[0].geometry, ['maximizevert'])
+    assert.deepEqual(rules.map((r) => r.id), ['r'])
 })
 
 test('default exclusion list is identical in main.qml and config/main.xml', () => {

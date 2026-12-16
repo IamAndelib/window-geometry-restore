@@ -1808,6 +1808,51 @@ def s_maximized_by_app_as_it_shows():
         check(w["maximized"] == 3 and rect(w) == full, "maximized, filling the screen: %s" % (w,))
 
 
+def s_app_resizes_itself_after_the_restore():
+    """Firefox reopened after a crash: its window gets its place, and a moment later the app
+    sets a size of its own. It goes back to its place. An app that does so later, once its
+    window has been in place for a while, keeps the size it wants."""
+    with sandbox(outputs=1) as sb:
+        a = sb.open_app("org.example.own", "Own", size=(1000, 650))
+        sb.set_geometry("Own", 150, 120, 900, 600)
+        home = rect(sb.window("Own"))
+        a.close()
+        b = sb.open_app("org.example.own", "Own", size=(1000, 650), resize_to=(1200, 800), log_resizes=True, settle=2)
+        check(any(size[0] == 1200 for size in sb.resizes("Own")), "precondition: the app resized itself: %s" % sb.resizes("Own"))
+        check(rect(sb.window("Own")) == home, "back in its place: %s" % (rect(sb.window("Own")),))
+        b.close()
+        # Taller than the room above and below it: KWin keeps the title bar on screen.
+        b = sb.open_app("org.example.own", "Own", size=(1000, 650), resize_to=(950, 950), log_resizes=True, settle=2)
+        check(any(size[0] == 950 for size in sb.resizes("Own")), "precondition: resized itself: %s" % sb.resizes("Own"))
+        check(rect(sb.window("Own")) == home, "back in its place from the top: %s" % (rect(sb.window("Own")),))
+        b.close()
+        sb.open_app("org.example.own", "Own", size=(1000, 650), resize_to=(1200, 800), resize_ms=4000, settle=5.5)
+        check(rect(sb.window("Own"))[2] == 1200, "resized later, left alone: %s" % (rect(sb.window("Own")),))
+
+
+def s_moved_by_a_shortcut_after_the_restore():
+    """KWin reports no user move for its shortcuts: a window moved by one, sent to the next
+    screen or maximized one way just after its restore stays so."""
+    with sandbox(outputs=2) as sb:
+        a = sb.open_app("org.example.shortcut", "Short", size=(1000, 650))
+        sb.set_geometry("Short", 150, 120, 900, 600)
+        home = rect(sb.window("Short"))
+        a.close()
+        for slot in ("slotWindowMoveRight", "slotWindowToNextScreen", "slotWindowMaximizeVertical"):
+            a = sb.open_app("org.example.shortcut", "Short", size=(1000, 650), settle=0.6)
+            check(rect(sb.window("Short")) == home, "precondition: restored: %s" % (rect(sb.window("Short")),))
+            sb.activate("Short")
+            sb.probe("workspace.%s(); return 1" % slot)
+            sb.settle(0.2)
+            moved = rect(sb.window("Short"))
+            check(moved != home, "precondition: %s moved it" % slot)
+            sb.settle(2.5)
+            check(rect(sb.window("Short")) == moved, "%s: stays there: %s" % (slot, rect(sb.window("Short"))))
+            sb.probe("win('Short').setMaximize(false, false); return 1")
+            sb.set_geometry("Short", *home)
+            a.close()
+
+
 def s_dialog_before_tiled_main_window():
     """The main window saved in the left quick tile; the prompt opens first and gets focus:
     not tiled. The main window, opened while the prompt is still up, gets its tile."""
@@ -2339,6 +2384,7 @@ SCENARIOS = [
     s_two_web_apps_same_opening,
     s_slow_rename_confirmed,
     s_dialog_before_maximized_main_window,
+    s_app_resizes_itself_after_the_restore, s_moved_by_a_shortcut_after_the_restore,
     s_dialog_before_tiled_main_window,
     s_welcome_screen_beside_main_window,
     s_splash_without_title_bar_before_main_window,
