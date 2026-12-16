@@ -1,6 +1,6 @@
 // A test window for the KWin sandbox (tests/kwin/sandbox.py builds it).
 //
-//   testwindow APP_ID TITLE [WIDTHxHEIGHT] [fixed] [dialog] [frameless] [maximized] [maximize-late] [log-resizes] [retitle=NEW] [retitle-ms=MS]
+//   testwindow APP_ID TITLE [WIDTHxHEIGHT] [fixed] [dialog] [frameless] [maximized] [maximize-late] [log-resizes] [retitle=NEW] [retitle-ms=MS] [resize-to=WxH] [resize-ms=MS]
 //
 // The app id becomes the window's resourceClass in KWin, so scenarios can run
 // several apps side by side. "fixed" makes the window non-resizable; "maximized"
@@ -10,6 +10,8 @@
 // maximized just after showing, before KWin confirms the window (Kdenlive). "retitle=NEW"
 // changes the title to NEW shortly after the window is shown (300 ms, or MS), as browsers do.
 // Several come one after another, that long apart: a page on the way to another.
+// "resize-to=WxH" makes the app resize its window itself, MS after it is shown (600 ms by default),
+// as Firefox does when it reopens after a crash.
 // "log-resizes" prints "RESIZE <w> <h>" to stderr for every size the window takes (its client
 // size, without the title bar), so a scenario can tell a size the app was sent on the way.
 #include <QColor>
@@ -90,6 +92,19 @@ int main(int argc, char **argv)
         if (arg.startsWith(QStringLiteral("retitle="))) {
             const QString title = arg.mid(8);
             QTimer::singleShot(retitleMs * ++retitles, &window, [&window, title]() { window.setTitle(title); });
+        }
+    }
+    int resizeMs = 600;
+    for (const QString &arg : args) {
+        if (arg.startsWith(QStringLiteral("resize-ms="))) {
+            resizeMs = arg.mid(10).toInt();
+        }
+    }
+    for (const QString &arg : args) {
+        if (arg.startsWith(QStringLiteral("resize-to="))) {
+            const QStringList parts = arg.mid(10).split(QLatin1Char('x'));
+            const QSize to(parts[0].toInt(), parts[1].toInt());
+            QTimer::singleShot(resizeMs, &window, [&window, to]() { window.resize(to); });
         }
     }
     return app.exec();
