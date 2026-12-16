@@ -47,7 +47,7 @@ const REQUIRED_FUNCTIONS = [
     'onCurrentMonitor', 'waitingQuickTile', 'snapshotWindow', 'releaseWindow', 'finalizeLeftMonitors', 'finalizeMonitor', 'burstBefore',
     'resolveOutput', 'monitorOf', 'sameMonitor', 'hasWindowOn', 'currentDesktopOn', 'workArea', 'outputUnderCursor', 'isOnScreen',
     'startSessionFor', 'startSession', 'extendSession', 'closeSession', 'joinSession', 'watchCaption', 'unwatchCaption',
-    'onUserMoveResize', 'dialogSizeOf', 'framedOf', 'matchFor', 'tryAssign', 'assignSave', 'endSession',
+    'onUserMoveResize', 'dialogSizeOf', 'liveWindowOf', 'framedOf', 'matchFor', 'tryAssign', 'placeLikely', 'settleLikely', 'assignSave', 'endSession',
     'isShownNow', 'onShownChanged', 'restoreShown',
     'canPlace', 'fitLength', 'targetFor', 'rectEquals', 'dropRetries', 'setGeometry', 'notePlacement', 'moveOntoOutput', 'applySave', 'unmaximizePlaced', 'applyMaximized', 'reapplyProvisional',
     'percentText', 'rootTileFor', 'isTileAt', 'findCustomTile', 'quickRootFor', 'planTile', 'startTile', 'quickTileWhenActive',
@@ -2059,9 +2059,9 @@ test('a window moved away during a restore that goes on for other windows is not
     rt.trackWindow(c)
     closeAll(a, b, c)
 
-    // Caption matches without the size: not decisive, so both wait for the deadline.
-    const stays = makeWindow({ cls: 'konsole', caption: 'One', x: 0, y: 0, width: 640, height: 480 })
-    const moves = makeWindow({ cls: 'konsole', caption: 'Two', x: 0, y: 0, width: 640, height: 480 })
+    // Each titled like one save and sized like another: not decisive, so both wait for the deadline.
+    const stays = makeWindow({ cls: 'konsole', caption: 'One', x: 0, y: 0, width: 700, height: 500 })
+    const moves = makeWindow({ cls: 'konsole', caption: 'Two', x: 0, y: 0, width: 800, height: 600 })
     rt.trackWindow(stays)
     rt.trackWindow(moves)
     assert.equal(stays._geometryWrites + moves._geometryWrites, 0, 'both waiting')
@@ -2369,6 +2369,51 @@ test('a monitor the app opened no window on this time keeps its part of the layo
     again.emitClosed()
     const saved = savedApp(rt, 'konsole').d['desk-uuid-1'].w
     assert.deepEqual(saved.map((s) => [s.c, s.o.n]).sort(), [['Left', 'DP-1'], ['Right', 'HDMI-A-1']])
+})
+
+// A browser window titled `alone` closed alone on DP-1, then the browser quit from HDMI-A-1 with
+// the windows titled `last`. It reopens only those: DP-1's save is never filled.
+function quitBrowser(rt, last = ['Release notes'], alone = 'Weather report — Mozilla Firefox') {
+    const first = onMonitor(rt, 'firefox', 0, { x: 100, y: 100, width: 960, height: 1000 }, alone)
+    const quit = last.map((title, i) => onMonitor(rt, 'firefox', 1, { x: 2000 + 640 * i, y: 0, width: 640, height: 1000 }, title + ' — Mozilla Firefox'))
+    first.emitClosed()
+    closeAll(...quit)
+    advanceClock(rt, 4000)
+}
+const openBrowser = (rt, width, height, caption = 'Mozilla Firefox') => onMonitor(rt, 'firefox', 0, { x: 500, y: 200, width, height }, caption)
+const retitle = (w, caption) => {
+    w.caption = caption
+    w.emitCaptionChanged()
+}
+
+test('a window titled like one save, the only one it could take, is restored at once, not at the deadline', () => {
+    const rt = buildRuntime()
+    quitBrowser(rt)
+    const w = openBrowser(rt, 1200, 800)
+    assert.equal(w._geometryWrites, 0, 'precondition: no save to take by its opening title')
+    retitle(w, 'Release notes — Mozilla Firefox')
+    assert.deepEqual([w.x, w.y, w.width], [2000, 0, 640])
+    assert.ok(groupOf(rt, 'firefox').session, 'the session still waits for the other save')
+})
+
+test('the title a window opens with doesn\'t decide its save: a save may have it too', () => {
+    const rt = buildRuntime()
+    quitBrowser(rt, ['Release notes'], 'Mozilla Firefox')
+    const w = openBrowser(rt, 1200, 800)
+    assert.equal(w._geometryWrites, 0, 'it waits for its own title')
+    retitle(w, 'Release notes — Mozilla Firefox')
+    assert.deepEqual([w.x, w.y, w.width], [2000, 0, 640])
+})
+
+test('a window titled like one save waits while another waiting window could take that save', () => {
+    const rt = buildRuntime()
+    quitBrowser(rt, ['Release notes', 'Bug tracker'])
+    const other = openBrowser(rt, 640, 1000)
+    const w = openBrowser(rt, 1200, 800)
+    retitle(w, 'Release notes — Mozilla Firefox')
+    assert.equal(w._geometryWrites, 0, 'the other window has the save\'s size')
+    retitle(other, 'Bug tracker — Mozilla Firefox')
+    assert.deepEqual([other.x, w.x], [2640, 2000], 'the other window placed, no other window could take it')
 })
 
 test('one window of an app saved alike on two monitors reopens where it was closed last, every time', () => {
@@ -7192,4 +7237,343 @@ test('placed maximized by KWin: renamed to an app saved floating, it is restored
     renameTo(app, WHATSAPP, 'WhatsApp')
     assert.equal(app.maximizeMode, 0)
     assert.deepEqual(frameOf(app), [300, 200, 900, 700])
+})
+
+test('a maximized window passing through another save\'s title waits: a maximized save left may be its own', () => {
+    const rt = buildRuntime()
+    const loading = onMonitor(rt, 'firefox', 0, { x: 100, y: 100, width: 960, height: 700 }, 'Sign in — Mozilla Firefox')
+    const inbox = onMonitor(rt, 'firefox', 1, { x: 2000, y: 100, width: 1300, height: 800 }, 'Inbox — Mozilla Firefox')
+    inbox.setMaximize(true, true)
+    loading.emitClosed()
+    inbox.emitClosed()
+    advanceClock(rt, 4000)
+    const w = makeWindow({ cls: 'firefox', caption: 'Mozilla Firefox', x: 0, y: 0, width: 1920, height: 1080 })
+    w.maximizeMode = 3
+    rt.trackWindow(w)
+    retitle(w, 'Sign in — Mozilla Firefox')
+    assert.equal(rt.trackedRef()[w.internalId].assigned, false, 'not by the title on the way')
+    assert.equal(w._geometryWrites, 0, 'nor placed meanwhile: that save isn\'t maximized')
+    retitle(w, 'Inbox — Mozilla Firefox')
+    assert.equal(rt.trackedRef()[w.internalId].restoredFrom.save.caption, 'Inbox — Mozilla Firefox')
+})
+
+// Two browser windows, both closed maximized: "Sign in" on DP-1, then "Inbox" on HDMI-A-1.
+function quitMaximized(rt) {
+    const signIn = onMonitor(rt, 'firefox', 0, { x: 100, y: 100, width: 960, height: 700 }, 'Sign in — Mozilla Firefox')
+    const inbox = onMonitor(rt, 'firefox', 1, { x: 2000, y: 100, width: 1200, height: 800 }, 'Inbox — Mozilla Firefox')
+    for (const w of [signIn, inbox]) w.setMaximize(true, true)
+    signIn.emitClosed()
+    inbox.emitClosed()
+    advanceClock(rt, 4000)
+}
+const openMaximized = (rt) => {
+    const w = makeWindow({ cls: 'firefox', caption: 'Mozilla Firefox', x: 0, y: 0, width: 1920, height: 1080 })
+    w.maximizeMode = 3
+    rt.trackWindow(w)
+    return w
+}
+// Where it was last maximized from: the normal geometry of a save (the fake window keeps its monitor).
+const placedAt = (w) => w._maxRestore && w._maxRestore.x
+const deadline = (rt) => { advanceClock(rt, 11000); rt.onTick() }
+
+test('a maximized window titled like a maximized save goes there at once, though another maximized save is left', () => {
+    const rt = buildRuntime()
+    quitMaximized(rt)
+    const w = openMaximized(rt)
+    retitle(w, 'Inbox — Mozilla Firefox')
+    assert.deepEqual([placedAt(w), w.maximizeMode], [2000, 3], 'on HDMI-A-1, maximized')
+    const writes = w._geometryWrites
+    deadline(rt)
+    assert.equal(w._geometryWrites, writes, 'confirmed at the deadline, not placed again')
+    assert.equal(rt.trackedRef()[w.internalId].assigned, true)
+    assert.equal(groupOf(rt, 'firefox').session, null)
+})
+
+test('a maximized window placed by a title on the way moves on to the save of its own title', () => {
+    const rt = buildRuntime()
+    quitMaximized(rt)
+    const w = openMaximized(rt)
+    retitle(w, 'Sign in — Mozilla Firefox')
+    assert.equal(placedAt(w), 100)
+    retitle(w, 'Inbox — Mozilla Firefox')
+    assert.deepEqual([placedAt(w), w.maximizeMode], [2000, 3])
+    deadline(rt)
+    w._output = outputs[1] // KWin follows the move
+    w.emitClosed()
+    const saved = savedApp(rt, 'firefox').d['desk-uuid-1'].w
+    assert.deepEqual(saved.map((s) => [s.c, s.o.n, s.max, s.w]).sort(),
+        [['Inbox — Mozilla Firefox', 'HDMI-A-1', 3, 1200], ['Sign in — Mozilla Firefox', 'DP-1', 3, 960]])
+})
+
+test('a maximized window placed by its title stays when the user browses on to a page no save has', () => {
+    const rt = buildRuntime()
+    quitMaximized(rt)
+    const w = openMaximized(rt)
+    retitle(w, 'Inbox — Mozilla Firefox')
+    const writes = w._geometryWrites
+    retitle(w, 'Sign-in — Mozilla Firefox') // alike, not the save's own title
+    deadline(rt)
+    assert.deepEqual([placedAt(w), w._geometryWrites], [2000, writes])
+})
+
+test('a maximized window placed by its title and un-maximized by the user is left alone', () => {
+    const rt = buildRuntime()
+    quitMaximized(rt)
+    const w = openMaximized(rt)
+    retitle(w, 'Inbox — Mozilla Firefox')
+    w.setMaximize(false, false)
+    const writes = w._geometryWrites
+    retitle(w, 'Sign in — Mozilla Firefox')
+    deadline(rt)
+    assert.deepEqual([w.maximizeMode, w._geometryWrites], [0, writes])
+})
+
+test('two maximized windows opening together, one passing through the other\'s title, each go to their own save', () => {
+    const rt = buildRuntime()
+    quitMaximized(rt)
+    const inbox = openMaximized(rt)
+    retitle(inbox, 'Sign in — Mozilla Firefox')
+    const signIn = openMaximized(rt)
+    retitle(signIn, 'Sign in — Mozilla Firefox')
+    retitle(inbox, 'Inbox — Mozilla Firefox')
+    deadline(rt)
+    assert.deepEqual([placedAt(inbox), placedAt(signIn)], [2000, 100])
+    assert.deepEqual([inbox, signIn].map((w) => rt.trackedRef()[w.internalId].restoredFrom.save.caption.split(' —')[0]), ['Inbox', 'Sign in'])
+})
+
+test('a maximized window that gets its title while hidden waits, as any restore', () => {
+    const rt = buildRuntime()
+    quitMaximized(rt)
+    const w = openMaximized(rt)
+    w.minimized = true
+    retitle(w, 'Inbox — Mozilla Firefox')
+    assert.equal(w._geometryWrites, 0)
+    deadline(rt)
+    assert.equal(rt.trackedRef()[w.internalId].held.caption, 'Inbox — Mozilla Firefox')
+})
+
+test('a maximized window placed by its title gives way to a window that is that save\'s by title and size', () => {
+    const rt = buildRuntime()
+    quitMaximized(rt)
+    const w = openMaximized(rt)
+    retitle(w, 'Inbox — Mozilla Firefox')
+    const own = onMonitor(rt, 'firefox', 1, { x: 2050, y: 150, width: 1200, height: 800 }, 'Inbox — Mozilla Firefox')
+    deadline(rt)
+    assert.deepEqual([placedAt(own), placedAt(w)], [2000, 100], 'each on a save of its own')
+})
+
+test('a maximized window placed by its title and then renamed to another app keeps nothing of that placement', () => {
+    const rt = buildRuntime()
+    quitMaximized(rt)
+    const w = openMaximized(rt)
+    retitle(w, 'Inbox — Mozilla Firefox')
+    assert.equal(rt.trackedRef()[w.internalId].likely.caption, 'Inbox — Mozilla Firefox')
+    w.desktopFileName = 'webapp'
+    w.resourceClass = 'webapp'
+    w._emit('desktopFileNameChanged')
+    assert.equal(rt.trackedRef()[w.internalId].likely, null)
+})
+
+test('a maximized window placed by its title and un-maximized stays put when another window takes that save', () => {
+    const rt = buildRuntime()
+    quitMaximized(rt)
+    const w = openMaximized(rt)
+    retitle(w, 'Inbox — Mozilla Firefox')
+    w.setMaximize(false, false)
+    const writes = w._geometryWrites
+    onMonitor(rt, 'firefox', 1, { x: 2050, y: 150, width: 1200, height: 800 }, 'Inbox — Mozilla Firefox')
+    deadline(rt)
+    assert.deepEqual([w.maximizeMode, w._geometryWrites], [0, writes])
+})
+
+test('a maximized window placed by its title and dragged elsewhere takes its save along, as any restored window', () => {
+    const rt = buildRuntime()
+    quitMaximized(rt)
+    const w = openMaximized(rt)
+    retitle(w, 'Inbox — Mozilla Firefox')
+    w._output = outputs[1]
+    w._dragOutOfMaximize(300, 200)
+    w._output = outputs[0]
+    w.emitMoveResizeFinished()
+    retitle(w, 'Sign in — Mozilla Firefox')
+    deadline(rt)
+    assert.equal(w.maximizeMode, 0)
+    w.emitClosed()
+    const saved = savedApp(rt, 'firefox').d['desk-uuid-1'].w
+    assert.deepEqual(saved.map((s) => s.o.n), ['DP-1'], 'nothing left on the monitor it was dragged from')
+})
+
+test('a maximized window whose un-maximize isn\'t confirmed yet isn\'t maximized again by its title', () => {
+    const rt = buildRuntime()
+    quitMaximized(rt)
+    const w = openMaximized(rt)
+    w._asyncMaximize = true
+    w.setMaximize(false, false)
+    retitle(w, 'Inbox — Mozilla Firefox')
+    assert.equal(w._geometryWrites, 0)
+    assert.equal(w._pendingMaximize, 0)
+})
+
+test('a maximized window titled like a save on a missing monitor, or one maximized one way, waits', () => {
+    for (const how of ['missing', 'one way']) {
+        const rt = buildRuntime()
+        quitMaximized(rt)
+        const w = openMaximized(rt)
+        const save = groupOf(rt, 'firefox').session.saves.find((s) => s.caption.startsWith('Inbox'))
+        if (how === 'missing') save.output = { ...save.output, serial: 'gone', name: 'gone' }
+        else save.maximized = 1
+        retitle(w, 'Inbox — Mozilla Firefox')
+        assert.equal(w._geometryWrites, 0, how)
+    }
+})
+
+test('a window KWin\'s placement maximized isn\'t placed by its title before its restore is settled', () => {
+    const rt = buildRuntime('{}', {}, null, PLACES_MAXIMIZED)
+    quitMaximized(rt)
+    const w = openMaximized(rt)
+    retitle(w, 'Inbox — Mozilla Firefox')
+    assert.equal(w._geometryWrites, 0)
+    deadline(rt)
+    assert.deepEqual([placedAt(w), w.maximizeMode], [2000, 3])
+})
+
+test('the save a maximized window was placed by is its own once the user takes the window, free if the app was another', () => {
+    const steps = {
+        dragged: (w) => w.emitMoveResizeStarted(),
+        'sent to desktop 2': (w) => { w.desktops = [fakeWorkspace.desktops[1]]; w._emit('desktopsChanged') },
+        renamed: (w) => { w.desktopFileName = w.resourceClass = 'webapp'; w._emit('desktopFileNameChanged') }
+    }
+    for (const [how, step] of Object.entries(steps)) {
+        for (const othersNow of [false, true]) {
+            const rt = buildRuntime()
+            quitMaximized(rt)
+            const w = openMaximized(rt)
+            const waiting = openMaximized(rt) // keeps the session
+            retitle(w, 'Inbox — Mozilla Firefox')
+            const { session } = groupOf(rt, 'firefox')
+            const entry = rt.trackedRef()[w.internalId]
+            const index = session.saves.indexOf(entry.likely)
+            assert.notEqual(index, -1, how)
+            if (othersNow) { session.taken[index] = true; session.remaining-- }
+            step(w)
+            const kept = how !== 'renamed'
+            assert.equal(!!session.taken[index], kept || othersNow, how)
+            assert.equal(session.remaining, kept || othersNow ? 1 : 2, how)
+            assert.equal(entry.placedFrom, kept && !othersNow ? session.saves[index] : null, how)
+            assert.deepEqual([entry.likely, session.pending], [null, [waiting.internalId]], how)
+        }
+    }
+})
+
+test('a window KWin\'s placement maximized waits through another save\'s title: any save left may be its own', () => {
+    const rt = buildRuntime('{}', {}, null, PLACES_MAXIMIZED)
+    const signIn = onMonitor(rt, 'firefox', 0, { x: 100, y: 100, width: 960, height: 700 }, 'Sign in — Mozilla Firefox')
+    const inbox = onMonitor(rt, 'firefox', 1, { x: 2000, y: 100, width: 1200, height: 800 }, 'Inbox — Mozilla Firefox')
+    signIn.emitClosed()
+    inbox.emitClosed()
+    advanceClock(rt, 4000)
+    const w = openMaximized(rt)
+    retitle(w, 'Sign in — Mozilla Firefox')
+    assert.equal(w._geometryWrites, 0)
+    retitle(w, 'Inbox — Mozilla Firefox')
+    deadline(rt)
+    assert.deepEqual([w.x, w.y, w.maximizeMode], [2000, 100, 0])
+})
+
+test('a maximized window left without a save at the deadline keeps no claim on the one another window took', () => {
+    const rt = buildRuntime()
+    const windows = [
+        onMonitor(rt, 'firefox', 0, { x: 50, y: 50, width: 700, height: 500 }, 'Calendar — Mozilla Firefox'),
+        onMonitor(rt, 'firefox', 0, { x: 100, y: 100, width: 960, height: 700 }, 'Sign in — Mozilla Firefox'),
+        onMonitor(rt, 'firefox', 1, { x: 2000, y: 100, width: 1200, height: 800 }, 'Inbox — Mozilla Firefox')
+    ]
+    windows[1].setMaximize(true, true)
+    windows[2].setMaximize(true, true)
+    for (const closed of windows) closed.emitClosed()
+    advanceClock(rt, 4000)
+    const w = openMaximized(rt)
+    retitle(w, 'Inbox — Mozilla Firefox')
+    const entry = rt.trackedRef()[w.internalId]
+    assert.ok(entry.likely, 'precondition')
+    const own = onMonitor(rt, 'firefox', 1, { x: 2050, y: 150, width: 1200, height: 800 }, 'Inbox — Mozilla Firefox')
+    deadline(rt)
+    assert.ok(rt.trackedRef()[own.internalId].placedFrom)
+    assert.deepEqual([entry.likely, entry.placedFrom], [null, null])
+})
+
+test('a maximized window placed by its title that can\'t be placed again for now (full screen) keeps that save', () => {
+    const rt = buildRuntime()
+    quitMaximized(rt)
+    const w = openMaximized(rt)
+    retitle(w, 'Sign in — Mozilla Firefox')
+    const entry = rt.trackedRef()[w.internalId]
+    w.fullScreen = true
+    retitle(w, 'Inbox — Mozilla Firefox')
+    assert.equal(entry.likely, entry.placedFrom)
+    assert.equal(entry.likely.caption, 'Sign in — Mozilla Firefox')
+})
+
+test('the user taking the last window placed by its title ends the restore', () => {
+    const rt = buildRuntime()
+    quitMaximized(rt)
+    const [a, b] = [openMaximized(rt), openMaximized(rt)]
+    retitle(a, 'Inbox — Mozilla Firefox')
+    retitle(b, 'Sign in — Mozilla Firefox')
+    for (const w of [a, b]) w.emitMoveResizeStarted()
+    rt.onTick()
+    assert.equal(groupOf(rt, 'firefox').session, null)
+})
+
+test('an app\'s only window, restored maximized and then renamed to another app, is un-maximized without an error', () => {
+    const rt = buildRuntime()
+    const first = onMonitor(rt, 'browser', 0, { x: 100, y: 100, width: 960, height: 700 }, 'Page')
+    first.setMaximize(true, true)
+    first.emitClosed()
+    advanceClock(rt, 4000)
+    const w = onMonitor(rt, 'browser', 0, { x: 300, y: 200, width: 800, height: 600 }, 'Page')
+    assert.equal(w.maximizeMode, 3, 'precondition')
+    w.desktopFileName = w.resourceClass = 'webapp'
+    w._emit('desktopFileNameChanged')
+    assert.equal(w.maximizeMode, 0)
+    assert.deepEqual(rt.getLogs().filter((l) => l.includes('failed')), [])
+})
+
+test('a maximized window placed by its title and then on another page gives way to the one with that title now', () => {
+    const rt = buildRuntime()
+    quitMaximized(rt)
+    const first = openMaximized(rt)
+    retitle(first, 'Inbox — Mozilla Firefox')
+    retitle(first, 'News — Mozilla Firefox')
+    const second = openMaximized(rt)
+    retitle(second, 'Inbox — Mozilla Firefox')
+    deadline(rt)
+    const saveOf = (w) => rt.trackedRef()[w.internalId].restoredFrom.save.caption
+    assert.deepEqual([first, second].map(saveOf), ['Sign in — Mozilla Firefox', 'Inbox — Mozilla Firefox'])
+})
+
+test('a maximized window placed by its title and sent to another monitor isn\'t moved by its title any more', () => {
+    const rt = buildRuntime()
+    quitMaximized(rt)
+    const w = openMaximized(rt)
+    retitle(w, 'Inbox — Mozilla Firefox')
+    const entry = rt.trackedRef()[w.internalId]
+    w._output = outputs[1]
+    w._emit('outputChanged')
+    assert.ok(entry.likely, 'its own placement isn\'t the user\'s')
+    w._output = outputs[0] // KWin's "Window to next screen": no move started, still maximized
+    w._emit('outputChanged')
+    const writes = w._geometryWrites
+    retitle(w, 'Sign in — Mozilla Firefox')
+    deadline(rt)
+    assert.equal(w._geometryWrites, writes)
+    assert.equal(entry.placedFrom.caption, 'Inbox — Mozilla Firefox')
+})
+
+test('KWin\'s window placement is read once per window opening maximized, however many wait and change title', () => {
+    const rt = buildRuntime('{}', {}, null, PLACES_MAXIMIZED)
+    quitMaximized(rt)
+    const reads = rt.rulesFiles.length
+    const windows = Array.from({ length: 6 }, () => openMaximized(rt))
+    for (const title of ['News', 'Weather', 'Maps']) for (const w of windows) retitle(w, title + ' — Mozilla Firefox')
+    assert.equal(rt.rulesFiles.length - reads, windows.length)
 })

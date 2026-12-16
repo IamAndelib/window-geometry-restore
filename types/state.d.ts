@@ -107,12 +107,23 @@ interface Match {
     score: number
     /** The save's close rank (Engine.closeRanks): equal matches go to the lower. */
     rank: number
-    /** A web app's one-time fallback: the only save with its caption. */
-    only?: boolean
+    /** Set by main.qml matchFor: waiting can't change it (Engine.isDecided). */
+    decided?: boolean
+    /** Set by main.qml matchFor: not decided, but nearly always its own (Engine.isLikely). */
+    likely?: boolean
 }
 
 /** What bestMatch compares a window by. */
-interface LiveWindow { caption: string; width: number; height: number; framed?: boolean | null }
+interface LiveWindow {
+    caption: string
+    width: number
+    height: number
+    framed?: boolean | null
+    /** Maximized: its size says nothing about its normal size (Engine.couldTake). */
+    maximized?: boolean
+    /** KWin's placement maximized it, as every window: its save needn't be maximized. */
+    placedMaximized?: boolean
+}
 
 /** What Engine.isDialog judges a window by. */
 interface DialogSize {
@@ -264,8 +275,9 @@ interface Entry {
     desktopKey: string
     /** The activity it is on, '*' for all, several or the only one (main.qml activityKeyOf). */
     activityKey: string
-    /** It opened maximized, and no maximize or un-maximize was asked for since. */
-    openedMaximized: boolean
+    /** KWin's placement maximized it as it opened (main.qml placesMaximized), and no maximize or
+     *  un-maximize was asked for since. */
+    placedMaximized: boolean
     /** KWin's placement had maximized it, and its restore undid that (main.qml unmaximizePlaced). */
     unmaximizedPlaced: boolean
     groupKey: string
@@ -299,6 +311,8 @@ interface Entry {
     opening: boolean
     /** Assigned to the window while it was hidden: restored once it is shown (assignSave, restoreShown). */
     held: Save | null
+    /** The save it was placed by while its restore isn't settled (placeLikely). */
+    likely: Save | null
     /** The tile it was maximized from, while maximized (main.qml onMaximizeAboutToChange). */
     maxTile: MaxTile | null
     /** The tile it was maximized from, set aside while the user's drag or resize took it out of

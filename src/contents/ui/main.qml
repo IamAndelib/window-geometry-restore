@@ -372,6 +372,7 @@ Item {
      */
     function leaveGroup(entry) {
         var old = live[entry.groupKey]
+        settleLikely(entry)
         removeFromArray(old.open, entry.id)
         var waiting = !!old.session && old.session.pending.indexOf(entry.id) !== -1
         if (waiting && old.session) {
@@ -412,9 +413,9 @@ Item {
             id: id, w: w, cls: cls, resourceClass: resourceClass, desktopKey: '', activityKey: '', groupKey: '', label: cls,
             assigned: !!adopted, userPlaced: false, provisional: null, openedAt: adopted ? 0 : Date.now(),
             opened: adopted ? null : { x: Math.round(w.x), y: Math.round(w.y), w: Math.round(w.width), h: Math.round(w.height) }, restoredFrom: null, placedFrom: null, dialog: null, framed: null, unmaximizedUntil: 0,
-            openedMaximized: w.maximizeMode === 3, unmaximizedPlaced: false,
+            placedMaximized: !adopted && w.maximizeMode === 3 && placesMaximized(), unmaximizedPlaced: false,
             openedKey: named, openingCaption: caption, learnedAs: null, learnings: 0, prediction: predicted ? { from: named, until: Date.now() + Engine.PREDICTION_MS } : null,
-            home: null, tile: null, free: null, pendingTile: null, opening: true, held: null,
+            home: null, tile: null, free: null, pendingTile: null, opening: true, held: null, likely: null,
             maxTile: null, draggedMaxTile: null, swapping: false, requestedMode: Number(w.maximizeMode) || 0, floatingTarget: null,
             captionHandler: null, moveHandler: null, geometryHandler: null, tileHandler: null,
             desktopsHandler: null, activitiesHandler: null, outputHandler: null, desktopFileHandler: null, minimizedHandler: null,
@@ -592,6 +593,8 @@ Item {
         // Maximized from a tile on the monitor it left (onMaxTileLeft).
         var maxTile = entry.maxTile
         if (maxTile) Qt.callLater(function () { onMaxTileLeft(id, maxTile) })
+        // Sent to another monitor by the user ("Window to next screen"), not by placeLikely.
+        if (entry.likely && entry.likely.output && !sameMonitor(entry.likely.output, monitorOf(entry))) settleLikely(entry)
         var group = live[entry.groupKey]
         try {
             if (group.buffer.length && finalizeLeftMonitors(group)) persist()
@@ -662,6 +665,8 @@ Item {
         }
         // Waiting to be tiled and maximized, and the restore stays: maximized, as it would have been.
         if (!(fresh && from)) dropPendingTile(entry)
+        // The old app's save stays free for another window.
+        if (fresh) entry.likely = null
         var waiting = leaveGroup(entry)
         entry.provisional = null
         cancelPendingTile(entry)
@@ -732,7 +737,7 @@ Item {
                 // Unless KWin had maximized it and the restore didn't keep that (unmaximizePlaced).
                 if (before.maximized && entry.unmaximizedPlaced) {
                     w.setMaximize(true, true)
-                    entry.openedMaximized = true
+                    entry.placedMaximized = true
                 }
                 return
             }
@@ -1443,6 +1448,7 @@ Item {
         entry.held = null
         entry.home = null
         cancelPendingTile(entry)
+        settleLikely(entry)
         var session = live[entry.groupKey].session
         if (entry.assigned || !session) return
         entry.assigned = true
@@ -1465,6 +1471,19 @@ Item {
         }
     }
 
+    // A window as Engine.bestMatch compares it.
+    /**
+     * @param {Entry} entry
+     * @returns {LiveWindow}
+     */
+    function liveWindowOf(entry) {
+        var w = entry.w
+        return {
+            caption: Engine.openingTitle(w.caption), width: Math.round(w.width), height: Math.round(w.height), framed: entry.framed,
+            maximized: w.maximizeMode === 3, placedMaximized: entry.placedMaximized
+        }
+    }
+
     // Whether KWin draws a title bar on the window: its frame is taller than its client area.
     // Unknown (null) when KWin itself turned it off (noBorder: a rule, "No titlebar", borderless
     // maximized windows): only an app's own choice tells its windows apart. And while the window
@@ -1481,19 +1500,20 @@ Item {
     }
 
     // `scores` (optional): this window's caption scores against the session's saves, kept by a
-    // caller that matches it again (endSession).
+    // caller that matches it again (endSession). With `others`, the other waiting windows, it
+    // also tells whether the match is decided (tryAssign).
     /**
      * @param {Entry} entry
      * @param {Session} session
      * @param {number[]} [scores]
+     * @param {LiveWindow[]} [others]
      * @returns {Match | null}
      */
-    function matchFor(entry, session, scores) {
+    function matchFor(entry, session, scores, others) {
         var w = entry.w
         var caption = Engine.openingTitle(w.caption)
         scores = scores || []
         var taken = session.taken
-        var candidates = 0
         if (session.captionOnly) {
             // The class's layout holds another app's windows (the browser of a web app):
             // only a caption tells them apart, so saves with another caption are out.
@@ -1502,7 +1522,6 @@ Item {
                 if (taken[i]) continue
                 if (scores[i] === undefined) scores[i] = Engine.captionScore(session.saves[i].caption, caption)
                 if (scores[i] < Engine.CAPTION_FALLBACK) taken[i] = true
-                else candidates++
             }
         }
         // Not the app's window but a dialog shown without a parent (Engine.isDialog): Gecko's
@@ -1526,7 +1545,8 @@ Item {
             entry.dialog = { saves: [], framedUnlike: true }
             return null
         }
-        var match = Engine.bestMatch(session.saves, { caption: caption, width: size.width, height: size.height, framed: entry.framed }, taken, scores, session.ranks)
+        var liveWindow = liveWindowOf(entry)
+        var match = Engine.bestMatch(session.saves, liveWindow, taken, scores, session.ranks)
         // A window that can't be resized (other than by asking for fullscreen) always opens at its
         // size, which its own saves have. Matched by neither title nor size, only as the save
         // left, and far from its size, it is another window: a splash screen (LibreOffice's) took
@@ -1544,16 +1564,26 @@ Item {
             dbg(entry.label + ': "' + caption + '" has no title bar and is smaller than the save, which records none: left as it is')
             return null
         }
+        // Placed already (placeLikely): only another save's own title moves it on, not a page no
+        // save has. A window titled like its save now comes first (its score is higher).
+        var likely = entry.likely ? session.saves.indexOf(entry.likely) : -1
+        if (likely !== -1 && !taken[likely] && (!match || match.score < 100)) {
+            match = { index: likely, tier: 2, dims: 0, score: 0, rank: session.ranks[likely] }
+        }
         // A save after all (its title or size changed): the app's window.
         if (match) {
             entry.dialog = null
-            // The other app's saves never arrive: one save left for this caption is a clear match.
-            match.only = candidates === 1
+            if (others) {
+                var retitled = liveWindow.caption !== entry.openingCaption
+                match.decided = Engine.isDecided(session.saves, taken, match, liveWindow, others, retitled)
+                match.likely = Engine.isLikely(session.saves, taken, match, liveWindow, others, retitled)
+            }
         }
         return match
     }
 
-    // Unambiguous matches apply at once; the rest wait for the set to arrive or the deadline.
+    // Decided matches apply at once (Engine.isDecided); the rest wait for their title, the app's
+    // other windows, or the deadline. A likely one is placed meanwhile (placeLikely).
     /**
      * @param {string} id
      */
@@ -1563,14 +1593,72 @@ Item {
         var group = live[entry.groupKey]
         var session = group.session
         if (!session) return
-        var match = matchFor(entry, session)
-        if (!match || (match.tier !== 1 && session.remaining !== 1 && !match.only)) return
+        var others = session.pending.filter(function (p) { return p !== id }).map(function (p) { return liveWindowOf(tracked[p]) })
+        var match = matchFor(entry, session, [], others)
+        if (!match) return
+        if (!match.decided) {
+            if (match.likely) placeLikely(entry, session.saves[match.index])
+            return
+        }
         assignSave(entry, session, match, false)
         if (session.remaining === 0) {
             endSession(group)
-        } else if (session.remaining === 1) {
-            var waiting = session.pending.slice()
-            for (var i = 0; i < waiting.length; i++) tryAssign(waiting[i])
+            return
+        }
+        // A save and a window fewer: another window's match may be decided now.
+        var waiting = session.pending.slice()
+        for (var i = 0; i < waiting.length; i++) tryAssign(waiting[i])
+    }
+
+    // Puts a maximized window where its title says (Engine.isLikely), without taking the save: the
+    // window still waits, and its restore is settled as if it hadn't been placed (assignSave), or
+    // by the user taking the window (settleLikely). Not on a missing monitor, nor a window KWin's
+    // placement maximized (unmaximizePlaced): another save couldn't replace that placement.
+    /**
+     * @param {Entry} entry
+     * @param {Save} save
+     */
+    function placeLikely(entry, save) {
+        if (entry.likely === save || entry.requestedMode !== 3 || !isShownNow(entry.w)) return
+        if (save.output && !resolveOutput(save.output)) return
+        if (entry.placedMaximized) return
+        var before = entry.likely
+        entry.likely = null // its own un-maximize isn't the user's (onMaximizeAboutToChange)
+        try {
+            if (!applySave(entry, save, Date.now() + Engine.RESTORE_TIMEOUT_MS)) {
+                entry.likely = before
+                return
+            }
+        } catch (e) {
+            log(entry.label + ': placing the window failed: ' + e)
+            return
+        }
+        entry.likely = save
+        dbg(entry.label + ': placed by its title, until its restore is settled')
+    }
+
+    // A window placed by its title keeps that save once the user takes it (moved, un-maximized,
+    // sent to another monitor or desktop): its title doesn't move it any more.
+    /**
+     * @param {Entry} entry
+     */
+    function settleLikely(entry) {
+        var save = entry.likely
+        entry.likely = null
+        // Nothing placed, also while it is in no group (undoRestore un-maximizes it between two).
+        if (!save) return
+        var session = live[entry.groupKey].session
+        if (!session) return
+        entry.assigned = true
+        unwatchCaption(entry)
+        removeFromArray(session.pending, entry.id)
+        var index = session.saves.indexOf(save)
+        if (session.taken[index]) {
+            entry.placedFrom = null // another window's meanwhile
+        } else {
+            session.taken[index] = true
+            session.remaining--
+            if (session.remaining === 0) session.deadline = 0 // over at the next tick
         }
     }
 
@@ -1592,6 +1680,12 @@ Item {
         }
         unwatchCaption(entry)
         removeFromArray(session.pending, entry.id)
+        var placed = entry.likely === session.saves[match.index]
+        entry.likely = null
+        if (placed) {
+            log(entry.label + ': restored window to saved state (placed by its title)')
+            return
+        }
         // KWin suspends an app whose window was shown and is hidden now: a size written then is lost,
         // also once the window is shown, and a maximized or tiled window keeps its old size. So a
         // restore due meanwhile (the deadline, a late title) waits until the window is shown
@@ -1633,7 +1727,10 @@ Item {
             if (!best) break
             assignSave(tracked[best.id], session, best.match, true)
         }
-        for (var j = 0; j < session.pending.length; j++) unwatchCaption(tracked[session.pending[j]])
+        session.pending.slice().forEach(function (p) {
+            unwatchCaption(tracked[p])
+            settleLikely(tracked[p])
+        })
         closeSession(group)
         dbg(group.label + ': restore session ended')
     }
@@ -1914,7 +2011,7 @@ Item {
      * @param {Entry} entry
      */
     function unmaximizePlaced(entry) {
-        if (!entry.openedMaximized || !placesMaximized()) return
+        if (!entry.placedMaximized) return
         // The frame stays maximized until the app follows: canPlace must not wait for it.
         entry.unmaximizedUntil = Date.now() + Engine.RETRY_MAX_AGE_MS
         entry.unmaximizedPlaced = true
@@ -2381,7 +2478,8 @@ Item {
         var entry = tracked[id]
         if (!entry) return
         entry.requestedMode = mode
-        entry.openedMaximized = false
+        entry.placedMaximized = false
+        if (mode !== 3) settleLikely(entry)
         if (entry.swapping || !restoreMaximizedTile) return
         var w = entry.w
         if (mode !== 0) {

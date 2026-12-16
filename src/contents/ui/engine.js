@@ -289,22 +289,111 @@ function bestMatch(saves, live, taken, scores, ranks) {
         if (taken[i] || framedUnlike(saves[i], live.framed)) continue
         free = i
         freeCount++
-        var s = saves[i]
-        var dims = (s.width === live.width ? 1 : 0) + (s.height === live.height ? 1 : 0)
         var caption = score(i)
-        var tier
-        if (caption === 100 && dims === 2) tier = 1
-        else if (caption === 100) tier = 2
-        else if (dims === 2) tier = 3
-        else if (caption >= CAPTION_FALLBACK) tier = 4
-        else continue
-        var candidate = { index: i, tier: tier, dims: dims, score: caption, rank: ranks[i] }
+        var tier = matchTier(saves[i], live, caption)
+        if (!tier) continue
+        var candidate = { index: i, tier: tier, dims: sameDims(saves[i], live), score: caption, rank: ranks[i] }
         if (!best || isBetterMatch(candidate, best)) best = candidate
     }
     if (!best && freeCount === 1) {
         return { index: free, tier: 5, dims: 0, score: score(free), rank: ranks[free] }
     }
     return best
+}
+
+/**
+ * @param {Save} save
+ * @param {LiveWindow} live
+ * @returns {number}
+ */
+function sameDims(save, live) {
+    return (save.width === live.width ? 1 : 0) + (save.height === live.height ? 1 : 0)
+}
+
+// The tier (1 to 4, see bestMatch) at which a window could take a save, or 0.
+/**
+ * @param {Save} save
+ * @param {LiveWindow} live
+ * @param {number} caption captionScore of the two
+ * @returns {number}
+ */
+function matchTier(save, live, caption) {
+    var dims = sameDims(save, live)
+    if (caption === 100) return dims === 2 ? 1 : 2
+    if (dims === 2) return 3
+    return caption >= CAPTION_FALLBACK ? 4 : 0
+}
+
+// Whether a window could take a save by its title or size.
+/**
+ * @param {Save} save
+ * @param {LiveWindow} live
+ * @returns {boolean}
+ */
+function looksAlike(save, live) {
+    return !framedUnlike(save, live.framed) && matchTier(save, live, captionScore(save.caption, live.caption)) > 0
+}
+
+// Whether a save may be the window's own. A maximized window's size isn't the normal size its
+// save has, so it doesn't rule out a maximized save, nor any if KWin's placement maximized it.
+/**
+ * @param {Save} save
+ * @param {LiveWindow} live
+ * @returns {boolean}
+ */
+function couldTake(save, live) {
+    return looksAlike(save, live) ||
+        (!!live.maximized && (!!save.maximized || !!live.placedMaximized) && !framedUnlike(save, live.framed))
+}
+
+// Whether waiting (for the window's title, for the app's other windows) can't give the window
+// another save than `match`: its title and size exactly, the last save left, or a save by its
+// title that only it could take. Not by size alone (apps open a window at the size of the one
+// closed last), nor by the title it opened with (Firefox's, "Mozilla Firefox", a save can have).
+/**
+ * @param {Save[]} saves
+ * @param {boolean[]} taken
+ * @param {Match} match the window's bestMatch
+ * @param {LiveWindow} live
+ * @param {LiveWindow[]} others the other windows waiting for a save
+ * @param {boolean} retitled the window's title isn't the one it opened with
+ * @returns {boolean}
+ */
+function isDecided(saves, taken, match, live, others, retitled) {
+    if (match.tier === 1 || saves.filter(function (s, i) { return !taken[i] }).length === 1) return true
+    return match.tier === 2 && retitled && isOnlyFit(saves, taken, match.index, live, others, couldTake)
+}
+
+// Whether a maximized window's title gives it a maximized save that only other maximized saves
+// (or windows) keep from being decided: nearly always its own, so main.qml places it there
+// meanwhile (placeLikely), and moves it on if its title turns out to be another save's.
+/**
+ * @param {Save[]} saves
+ * @param {boolean[]} taken
+ * @param {Match} match the window's bestMatch
+ * @param {LiveWindow} live
+ * @param {LiveWindow[]} others the other windows waiting for a save
+ * @param {boolean} retitled the window's title isn't the one it opened with
+ * @returns {boolean}
+ */
+function isLikely(saves, taken, match, live, others, retitled) {
+    return match.tier === 2 && retitled && !!live.maximized && saves[match.index].maximized === 3 &&
+        isOnlyFit(saves, taken, match.index, live, others, looksAlike)
+}
+
+// Whether a window fits no other save left, and no other waiting window fits its save.
+/**
+ * @param {Save[]} saves
+ * @param {boolean[]} taken
+ * @param {number} index
+ * @param {LiveWindow} live
+ * @param {LiveWindow[]} others
+ * @param {(save: Save, live: LiveWindow) => boolean} fits
+ * @returns {boolean}
+ */
+function isOnlyFit(saves, taken, index, live, others, fits) {
+    return !saves.some(function (s, i) { return i !== index && !taken[i] && fits(s, live) }) &&
+        !others.some(function (o) { return fits(saves[index], o) })
 }
 
 // A window less than half a save's width and height.
