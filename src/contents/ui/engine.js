@@ -1253,11 +1253,10 @@ function parseRules(read) {
         var id = String(ids[i]).trim()
         if (!id) continue
         if (String(read(id + '/Enabled')) === 'false') continue
-        var geometry = []
-        for (var j = 0; j < RULE_GEOMETRY.length; j++) {
-            if (RULE_KINDS.indexOf(parseInt(String(read(id + '/' + RULE_GEOMETRY[j] + 'rule')), 10)) !== -1) geometry.push(RULE_GEOMETRY[j])
-        }
-        if (!geometry.length) continue
+        var lasting = RULE_GEOMETRY.some(function (name) {
+            return RULE_KINDS.indexOf(parseInt(String(read(id + '/' + name + 'rule')), 10)) !== -1
+        })
+        if (!lasting) continue
         /** @param {string} key */
         var text = function (key) {
             var v = read(id + '/' + key)
@@ -1267,7 +1266,7 @@ function parseRules(read) {
         var wmclass = ruleCondition(normalizeRuleText(text('wmclass')), text('wmclassmatch'))
         var title = ruleCondition(normalizeRuleText(text('title')), text('titlematch'))
         rules.push({
-            id: id, description: text('Description'), geometry: geometry,
+            id: id, description: text('Description'),
             wmclass: wmclass, wmclasscomplete: text('wmclasscomplete') === 'true', title: title, types: text('types'),
             unreadable: wmclass.unreadable ? 'wmclass' : (title.unreadable ? 'title' : null)
         })

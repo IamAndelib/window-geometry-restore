@@ -744,10 +744,7 @@ Item {
             // Maximized from the tile the old app's save put it in: not back into it on the
             // un-maximize below.
             dropMaxTile(entry)
-            if (w.tile) {
-                if (typeof w.tile.unmanage === 'function') w.tile.unmanage(w)
-                else w.tile = null
-            }
+            if (w.tile) w.tile.unmanage(w)
             if (from.save.maximized) {
                 // The frame stays maximized until the app follows: canPlace must not wait for it.
                 if (w.maximizeMode) entry.unmaximizedUntil = Date.now() + Engine.RETRY_MAX_AGE_MS
@@ -758,7 +755,6 @@ Item {
             entry.free = null
             // The old app's place on a missing screen is not the window's own.
             entry.home = null
-            entry.provisional = null
             dbg(entry.label + ': put back as KWin opened it, before restoring it as its new app')
         } catch (e) {
             log(entry.label + ': undoing the restore of its old app failed: ' + e)
@@ -2083,10 +2079,7 @@ Item {
      */
     function rootTileFor(output, desktop) {
         try {
-            if (typeof Workspace.rootTile === 'function') return Workspace.rootTile(output, desktop)
-        } catch (e) {}
-        try {
-            return Workspace.tilingForScreen(output).rootTile
+            return Workspace.rootTile(output, desktop)
         } catch (e) {
             return null
         }
@@ -2206,10 +2199,7 @@ Item {
             return
         }
         try {
-            var managed = true
-            if (typeof tiling.tile.manage === 'function') managed = tiling.tile.manage(entry.w) !== false
-            else entry.w.tile = tiling.tile
-            if (!managed) {
+            if (!tiling.tile.manage(entry.w)) {
                 log(entry.label + ': KWin did not accept the window into its tile')
                 return
             }
@@ -2655,7 +2645,6 @@ Item {
         dropMaxTile(entry)
         log(entry.label + ': maximized from a tile it can no longer go back into, falls back to its floating geometry on restore')
         if (!maxTile.swapped || !entry.free) return
-        maxTile.swapped = false
         entry.floatingTarget = copyGeometry(entry.free)
         swapToFloating(id)
     }
@@ -2998,17 +2987,17 @@ Item {
 
     // Resized by its app since it was seen in its place, not by the user or another script, which
     // KWin doesn't report as a user's move ("Move window right", "Window to next screen", a
-    // maximize one way, a tiling script). For an app's resize KWin keeps the window's top left corner, or from 6.8 on
-    // its center, with the title bar kept below the top of the work area.
+    // maximize one way, a tiling script). For an app's resize KWin keeps the window's top left
+    // corner, or from 6.8 on its center, with the title bar kept below the top of the work area.
     /**
      * @param {Entry} entry
-     * @param {Retry} retry
+     * @param {PixelRect} target
+     * @param {KOutput | null} output  the monitor it was seen on
      * @returns {boolean}
      */
-    function resizedByApp(entry, retry) {
+    function resizedByApp(entry, target, output) {
         var w = entry.w
-        var target = retry.target
-        if (!retry.seen || entry.requestedMode || w.output !== retry.seen.output) return false
+        if (entry.requestedMode || w.output !== output) return false
         var near = function (/** @type {number} */ a, /** @type {number} */ b) { return Math.abs(a - b) <= 1 }
         if (near(w.x, target.x) && near(w.y, target.y)) return true
         var area = workArea(w.output)
@@ -3030,7 +3019,7 @@ Item {
                     retries.splice(i, 1)
                 } else if (rectEquals(entry.w, retry.target)) {
                     if (!retry.seen) retry.seen = { at: now, output: entry.w.output }
-                } else if (retry.seen && !resizedByApp(entry, retry)) {
+                } else if (retry.seen && !resizedByApp(entry, retry.target, retry.seen.output)) {
                     retries.splice(i, 1)
                 } else if (retry.tries >= Engine.MAX_GEOMETRY_TRIES) {
                     dbg(entry.label + ': geometry did not stick, giving up silently (a window rule or the app owns this window)')

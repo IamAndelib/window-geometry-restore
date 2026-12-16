@@ -130,7 +130,8 @@ function makeTile(output, parent, rel, custom) {
     tile._managed = 0
     tile.manage = (w) => {
         tile._managed++
-        return w._tileTo(tile)
+        w._tileTo(tile)
+        return true
     }
     // Tile::unmanage: the window leaves the tile for its restore geometry (requestTile(nullptr)).
     tile.unmanage = (w) => {

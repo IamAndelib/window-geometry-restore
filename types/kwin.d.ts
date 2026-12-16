@@ -50,10 +50,6 @@ interface KTile {
     unmanage(window: KWindow): boolean
 }
 
-interface KTileManager {
-    readonly rootTile: KTile | null
-}
-
 /** The window signals the script connects to. */
 type KWindowSignal = 'interactiveMoveResizeStarted' | 'frameGeometryChanged' | 'tileChanged' |
     'desktopsChanged' | 'outputChanged' | 'desktopFileNameChanged' | 'captionChanged' | 'activeChanged' |
@@ -105,8 +101,8 @@ interface KWindow {
     readonly resizeable: boolean
     readonly move: boolean
     readonly resize: boolean
-    /** The requested tile (Window::requestedTile); writable, deprecated in favour of Tile.manage. */
-    tile: KTile | null
+    /** The requested tile (Window::requestedTile). Writable in KWin, deprecated: use Tile.manage. */
+    readonly tile: KTile | null
     setMaximize(vertically: boolean, horizontally: boolean, restore?: KRect): void
     readonly interactiveMoveResizeStarted: KSignal
     readonly frameGeometryChanged: KSignal
@@ -153,6 +149,5 @@ type KWorkspace = {
     /** Since KWin 6.7. */
     currentDesktopForScreen?(output: KOutput): KVirtualDesktop
     /** Since KWin 6.4: the custom-tiling root of a screen and desktop. */
-    rootTile?(output: KOutput, desktop: KVirtualDesktop): KTile | null
-    tilingForScreen(output: KOutput): KTileManager
+    rootTile(output: KOutput, desktop: KVirtualDesktop): KTile | null
 } & { [action in KQuickTileAction]: () => void }

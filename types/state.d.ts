@@ -144,7 +144,6 @@ interface RuleCondition { test(value: string): boolean; unreadable?: boolean }
 interface Rule {
     id: string
     description: string
-    geometry: string[]
     wmclass: RuleCondition
     wmclasscomplete: boolean
     title: RuleCondition
